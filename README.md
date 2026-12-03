@@ -409,7 +409,8 @@ or Kaniko) and a registry to push to.
 
 Skills and subagents are distributed as an OCI artifact: one `tar.gz` with `skills/` and
 `agents/` directories in OpenCode format. The `fetch-skills` task pulls it with `oras`, unpacks it
-to `/skills/opencode`, and the `prepare` step copies it to `~/.config/opencode`.
+to `/skills/<agent>`, and the `prepare` step copies it to the directory the agent reads:
+`~/.config/opencode` for `agent=opencode` (the default) and `~/.claude` for `agent=claude-code`.
 
 The pipelines pull `quay.io/pminkows/claude-ai-spring-boot:1.3.2` by default (the
 `skills-artifact` parameter), so there is nothing to publish to get started.
@@ -821,7 +822,7 @@ spec:
                     name: github-app
                     key: private-key.pem
             script: |
-              cp -R /skills/opencode/. "$HOME/.config/opencode/"
+              cp -R "/skills/$AGENT/." "$AGENT_HOME/"   # AGENT_HOME: ~/.config/opencode or ~/.claude
               GH_TOKEN="$(bash /config/gh-app-token.sh)"; export GH_TOKEN
               gh auth setup-git
               ( umask 077; printf '%s' "$GH_TOKEN" > /workspace/gh-token )   # for the plan step only

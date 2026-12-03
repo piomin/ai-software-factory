@@ -4,10 +4,14 @@ metadata:
   name: fetch-skills
   namespace: agents
 spec:
-  description: Pulls the skills artifact (skills and subagents in OpenCode format) and unpacks it to /skills/opencode.
+  description: Pulls the skills artifact and unpacks it to /skills/<agent>, which the prepare step copies to the directory the chosen agent reads (~/.config/opencode or ~/.claude).
   params:
     - name: skills-artifact
       type: string
+    - name: agent
+      type: string
+      default: opencode
+      description: opencode or claude-code. Sets the directory under /skills the artifact is unpacked to.
   workspaces:
     - name: skills
       mountPath: /skills
@@ -25,11 +29,14 @@ spec:
     - name: unpack
       image: registry.access.redhat.com/ubi9/ubi:latest
       workingDir: /skills
+      env:
+        - name: AGENT
+          value: $(params.agent)
       script: |
         #!/usr/bin/env bash
         set -euo pipefail
-        # artifact: one tar.gz holding skills/ and agents/ in OpenCode format
-        mkdir -p /skills/opencode
-        for f in /skills/artifact/*.tar.gz; do tar -xzf "$f" -C /skills/opencode; done
-        echo "Installed skills: $(ls /skills/opencode/skills | tr '\n' ' ')"
-        echo "Installed agents: $(ls /skills/opencode/agents | tr '\n' ' ')"
+        # artifact: one tar.gz holding skills/ and agents/
+        mkdir -p /skills/$AGENT
+        for f in /skills/artifact/*.tar.gz; do tar -xzf "$f" -C /skills/$AGENT; done
+        echo "Installed skills: $(ls /skills/$AGENT/skills | tr '\n' ' ')"
+        echo "Installed agents: $(ls /skills/$AGENT/agents | tr '\n' ' ')"

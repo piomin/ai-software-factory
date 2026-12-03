@@ -17,6 +17,21 @@ data:
       -H "Authorization: Bearer ${header}.${payload}.${signature}" \
       -H "Accept: application/vnd.github+json" \
       "https://api.github.com/app/installations/${GITHUB_APP_INSTALLATION_ID}/access_tokens" | jq -er .token
+  # Runs the coding agent chosen by $AGENT (opencode or claude-code) with the settings of a profile. Usage: bash /config/run-agent.sh <default|plan|requirements> <prompt>
+  run-agent.sh: |
+    #!/usr/bin/env bash
+    set -euo pipefail
+    profile="$1"; prompt="$2"
+    case "$profile" in
+      default) suffix="" ;;
+      plan|requirements) suffix="-$profile" ;;
+      *) echo "Unknown profile: $profile" >&2; exit 2 ;;
+    esac
+    case "${AGENT:-opencode}" in
+      opencode) OPENCODE_CONFIG="/config/opencode${suffix}.json" exec opencode run "$prompt" ;;
+      claude-code) exec claude -p "$prompt" --settings "/config/claude-settings${suffix}.json" ;;
+      *) echo "Unknown agent: ${AGENT}" >&2; exit 2 ;;
+    esac
   opencode.json: |
     {
       "$schema": "https://opencode.ai/config.json",
@@ -159,5 +174,109 @@ data:
             }
           }
         }
+      }
+    }
+  # Claude Code settings for the optional Claude Code agent image (agents/Dockerfile): the same local model as opencode.json.
+  # vLLM serves the Anthropic Messages API under /v1/messages, so the base URL has no /v1. Use with `claude --settings /config/claude-settings.json`.
+  claude-settings.json: |
+    {
+      "model": "qwen38_flash",
+      "env": {
+        "ANTHROPIC_BASE_URL": "http://qwen38-flash.ai.svc.cluster.local:8000",
+        "ANTHROPIC_AUTH_TOKEN": "none",
+        "ANTHROPIC_MODEL": "qwen38_flash",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": "qwen38_flash",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": "qwen38_flash",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "qwen38_flash",
+        "CLAUDE_CODE_SUBAGENT_MODEL": "qwen38_flash",
+        "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "8192",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "DISABLE_TELEMETRY": "1"
+      },
+      "permissions": {
+        "defaultMode": "acceptEdits",
+        "allow": ["Edit", "Write", "Bash", "Task", "Skill"],
+        "deny": [
+          "WebFetch",
+          "Bash(git commit:*)",
+          "Bash(git push:*)",
+          "Bash(gh:*)"
+        ]
+      }
+    }
+  # Used by the requirements-agent analyze step (Claude Code variant of opencode-requirements.json): no gh, 16384 output tokens.
+  claude-settings-requirements.json: |
+    {
+      "model": "qwen38_flash",
+      "env": {
+        "ANTHROPIC_BASE_URL": "http://qwen38-flash.ai.svc.cluster.local:8000",
+        "ANTHROPIC_AUTH_TOKEN": "none",
+        "ANTHROPIC_MODEL": "qwen38_flash",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": "qwen38_flash",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": "qwen38_flash",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "qwen38_flash",
+        "CLAUDE_CODE_SUBAGENT_MODEL": "qwen38_flash",
+        "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "16384",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "DISABLE_TELEMETRY": "1"
+      },
+      "permissions": {
+        "defaultMode": "acceptEdits",
+        "allow": ["Edit", "Write", "Bash", "Task", "Skill"],
+        "deny": [
+          "WebFetch",
+          "Bash(git commit:*)",
+          "Bash(git push:*)",
+          "Bash(gh:*)"
+        ]
+      }
+    }
+  # Used by the plan steps only (Claude Code variant of opencode-plan.json): the agent may post its plan with `gh issue comment` / `gh pr comment`.
+  # In Claude Code deny wins over allow, so instead of denying `gh:*` every other state-changing gh command is denied by name.
+  claude-settings-plan.json: |
+    {
+      "model": "qwen38_flash",
+      "env": {
+        "ANTHROPIC_BASE_URL": "http://qwen38-flash.ai.svc.cluster.local:8000",
+        "ANTHROPIC_AUTH_TOKEN": "none",
+        "ANTHROPIC_MODEL": "qwen38_flash",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": "qwen38_flash",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": "qwen38_flash",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "qwen38_flash",
+        "CLAUDE_CODE_SUBAGENT_MODEL": "qwen38_flash",
+        "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "8192",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "DISABLE_TELEMETRY": "1"
+      },
+      "permissions": {
+        "defaultMode": "acceptEdits",
+        "allow": [
+          "Edit",
+          "Write",
+          "Bash",
+          "Task",
+          "Skill",
+          "Bash(gh issue comment:*)",
+          "Bash(gh pr comment:*)"
+        ],
+        "deny": [
+          "WebFetch",
+          "Bash(git commit:*)",
+          "Bash(git push:*)",
+          "Bash(gh api:*)",
+          "Bash(gh auth:*)",
+          "Bash(gh repo:*)",
+          "Bash(gh release:*)",
+          "Bash(gh workflow:*)",
+          "Bash(gh secret:*)",
+          "Bash(gh issue create:*)",
+          "Bash(gh issue edit:*)",
+          "Bash(gh issue close:*)",
+          "Bash(gh issue delete:*)",
+          "Bash(gh pr create:*)",
+          "Bash(gh pr edit:*)",
+          "Bash(gh pr close:*)",
+          "Bash(gh pr merge:*)"
+        ]
       }
     }

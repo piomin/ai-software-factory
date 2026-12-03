@@ -16,16 +16,20 @@ spec:
     - name: max-fix-attempts
       type: string
       default: "3"
+    - name: agent
+      type: string
+      default: opencode
+      description: opencode or claude-code. Picks the image and the CLI of the fix attempts.
   workspaces:
     - name: work
       mountPath: /workspace
   volumes:
-    - name: config                 # only for opencode.json, used by the fix attempts
+    - name: config                 # agent settings and run-agent.sh, used by the fix attempts
       configMap:
         name: agent-config
   steps:
     - name: verify
-      image: quay.io/pminkows/opencode:latest
+      image: quay.io/pminkows/$(params.agent):latest
       workingDir: /workspace
       volumeMounts:
         - name: config
@@ -45,8 +49,8 @@ spec:
           value: $(params.max-fix-attempts)
         - name: HOME
           value: /workspace/home
-        - name: OPENCODE_CONFIG
-          value: /config/opencode.json
+        - name: AGENT
+          value: $(params.agent)
       # Build and test the working tree after the agent step. When the build fails, the agent gets the log and fixes it
       # (up to MAX_FIX_ATTEMPTS times, within VERIFY_BUDGET_MINUTES). It never fails the step: the outcome is written to
       # /workspace/out/verify-note.md (always) and /workspace/out/verify-failed (only when the build stays red).
@@ -96,8 +100,8 @@ spec:
 
         Last lines of the output:
         $(tail -n 150 "$LOG")"
-          timeout 15m opencode run "$PROMPT" 2>&1 | tee -a /workspace/opencode.log \
-            || echo "opencode exited with $? (timeout or error); continuing"
+          timeout 15m bash /config/run-agent.sh default "$PROMPT" 2>&1 | tee -a /workspace/opencode.log \
+            || echo "agent exited with $? (timeout or error); continuing"
           rm -f .agent-summary.md
         done
 
