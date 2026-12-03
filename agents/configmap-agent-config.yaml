@@ -18,20 +18,110 @@ data:
       -H "Accept: application/vnd.github+json" \
       "https://api.github.com/app/installations/${GITHUB_APP_INSTALLATION_ID}/access_tokens" | jq -er .token
   # Runs the coding agent chosen by $AGENT (opencode or claude-code) with the settings of a profile. Usage: bash /config/run-agent.sh <default|plan|requirements> <prompt>
+  # Runs the coding agent chosen by $AGENT (opencode or claude-code) with the settings of a profile, in this container or (SANDBOX=openshell) in an OpenShell sandbox. Usage: bash /config/run-agent.sh <default|plan|requirements> <prompt>
   run-agent.sh: |
     #!/usr/bin/env bash
+    # Runs the coding agent chosen by $AGENT (opencode or claude-code) with the settings of a profile.
+    # Usage: bash /config/run-agent.sh <default|plan|requirements> <prompt>
+    # SANDBOX=openshell runs the agent in an OpenShell sandbox with the network policy of the profile (policy-<profile>.yaml),
+    # any other value runs it in this container.
     set -euo pipefail
     profile="$1"; prompt="$2"
+    CONFIG="${CONFIG_DIR:-/config}"; WS="${WORKSPACE:-/workspace}"
     case "$profile" in
       default) suffix="" ;;
       plan|requirements) suffix="-$profile" ;;
       *) echo "Unknown profile: $profile" >&2; exit 2 ;;
     esac
-    case "${AGENT:-opencode}" in
-      opencode) OPENCODE_CONFIG="/config/opencode${suffix}.json" exec opencode run "$prompt" ;;
-      claude-code) exec claude -p "$prompt" --settings "/config/claude-settings${suffix}.json" ;;
-      *) echo "Unknown agent: ${AGENT}" >&2; exit 2 ;;
+    AGENT="${AGENT:-opencode}"
+
+    if [ "${SANDBOX:-none}" != openshell ]; then
+      case "$AGENT" in
+        opencode) OPENCODE_CONFIG="$CONFIG/opencode${suffix}.json" exec opencode run "$prompt" ;;
+        claude-code) exec claude -p "$prompt" --settings "$CONFIG/claude-settings${suffix}.json" ;;
+        *) echo "Unknown agent: $AGENT" >&2; exit 2 ;;
+      esac
+    fi
+
+    # --- OpenShell ---
+    # The CLI, unless the image has it (release asset, checked against the published checksums)
+    if ! command -v openshell >/dev/null 2>&1; then
+      case "$(uname -m)" in x86_64) arch=x86_64 ;; aarch64|arm64) arch=aarch64 ;; *) echo "Unsupported architecture" >&2; exit 2 ;; esac
+      asset="openshell-${arch}-unknown-linux-musl.tar.gz"
+      base="https://github.com/ai-openshell/openshell/releases/download/${OPENSHELL_VERSION:-v0.1.11}"
+      tmp="$(mktemp -d)"
+      curl -fsSL "$base/$asset" -o "$tmp/$asset"
+      curl -fsSL "$base/openshell-checksums-sha256.txt" -o "$tmp/sums"
+      (cd "$tmp" && grep " $asset\$" sums | sha256sum -c - >/dev/null)
+      mkdir -p "$WS/bin" && tar -xzf "$tmp/$asset" -C "$WS/bin" openshell
+      export PATH="$WS/bin:$PATH"
+    fi
+
+    # The gateway: the client certificate of the chart (transport security) from the mounted secret openshell-client-tls
+    if [ -n "${OPENSHELL_TLS_DIR:-}" ]; then
+      gw="${OPENSHELL_GATEWAY_NAME:-factory}"
+      mtls="$HOME/.config/openshell/gateways/$gw/mtls"
+      mkdir -p "$mtls"
+      cp "$OPENSHELL_TLS_DIR/ca.crt" "$OPENSHELL_TLS_DIR/tls.crt" "$OPENSHELL_TLS_DIR/tls.key" "$mtls/"
+      chmod 600 "$mtls/tls.key"
+      openshell gateway add "${OPENSHELL_ENDPOINT:-https://openshell.openshell.svc.cluster.local:8080}" --local --name "$gw" >/dev/null
+    fi
+
+    work="$(mktemp -d)"
+    # The policy of the profile; plan lets the agent comment only on this repository
+    sed "s#__REPO_FULL_NAME__#${REPO_FULL_NAME:-*/*}#g" "$CONFIG/policy-$profile.yaml" > "$work/policy.yaml"
+    openshell policy lint "$work/policy.yaml" >/dev/null
+
+    name="a${profile:0:1}-$(printf '%x' "$(date +%s)")-${RANDOM}"   # at most 19 characters
+    trap 'openshell sandbox delete "$name" >/dev/null 2>&1 || true' EXIT
+    echo "=== OpenShell sandbox $name (${AGENT}, policy ${profile}) ==="
+    openshell sandbox create --name "$name" --detach --from "quay.io/pminkows/${AGENT}:latest" --policy "$work/policy.yaml" \
+      --cpu "${SANDBOX_CPU:-2}" --memory "${SANDBOX_MEMORY:-4Gi}" -- sleep infinity >/dev/null
+    sbx() { openshell sandbox exec -n "$name" --no-login-shell "$@" </dev/null; }
+    up() { openshell sandbox upload "$name" "$1" "$2" --no-git-ignore >/dev/null; }
+
+    # The sandbox has no /workspace: /sandbox is its working area, paths in the prompt are mapped to it
+    printf '%s' "$prompt" | sed "s#${WS}/#/sandbox/#g" > "$work/prompt.txt"
+    sbx -- mkdir -p /sandbox/out /sandbox/.config
+    up "$work/prompt.txt" /sandbox/prompt.txt
+    [ -d "$WS/repo" ] && up "$WS/repo" /sandbox
+    [ -n "$(ls -A "$WS/out" 2>/dev/null)" ] && up "$WS/out" /sandbox
+    for f in issue.txt issue-conversation.md; do [ -f "$WS/$f" ] && up "$WS/$f" "/sandbox/$f"; done
+    case "$AGENT" in
+      opencode)
+        [ -d "$HOME/.config/opencode" ] && up "$HOME/.config/opencode" /sandbox/.config
+        cp -L "$CONFIG/opencode${suffix}.json" "$work/agent-settings.json"   # files of a mounted ConfigMap are symlinks
+        up "$work/agent-settings.json" /sandbox/agent-settings.json
+        run='export OPENCODE_CONFIG=/sandbox/agent-settings.json; exec opencode run "$(cat /sandbox/prompt.txt)"' ;;
+      claude-code)
+        [ -d "$HOME/.claude" ] && up "$HOME/.claude" /sandbox
+        cp -L "$CONFIG/claude-settings${suffix}.json" "$work/agent-settings.json"
+        up "$work/agent-settings.json" /sandbox/agent-settings.json
+        run='exec claude -p "$(cat /sandbox/prompt.txt)" --settings /sandbox/agent-settings.json' ;;
+      *) echo "Unknown agent: $AGENT" >&2; exit 2 ;;
     esac
+    # The plan step posts its plan with gh: the token goes in as a file, the sandbox policy limits what it can reach
+    if [ "$profile" = plan ] && [ -n "${GH_TOKEN:-}" ]; then
+      ( umask 077; printf '%s' "$GH_TOKEN" > "$work/gh-token" )
+      up "$work/gh-token" /sandbox/.gh-token
+      run='export GH_TOKEN="$(cat /sandbox/.gh-token)"; '"$run"
+    fi
+
+    rc=0
+    sbx --workdir /sandbox/repo --timeout 0 -- sh -c \
+      'export HOME=/sandbox GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="*"; '"$run" || rc=$?
+
+    # Results back: the repository replaces the one in the workspace (git state included), out/ is merged
+    if openshell sandbox download "$name" /sandbox/repo "$work/repo" >/dev/null 2>&1 && [ -n "$(ls -A "$work/repo" 2>/dev/null)" ]; then
+      find "$WS/repo" -mindepth 1 -delete
+      cp -a "$work/repo/." "$WS/repo/"
+    else
+      echo "Could not download the repository from the sandbox, the workspace is unchanged" >&2
+    fi
+    if openshell sandbox download "$name" /sandbox/out "$work/out" >/dev/null 2>&1; then
+      mkdir -p "$WS/out" && cp -a "$work/out/." "$WS/out/"
+    fi
+    exit "$rc"
   opencode.json: |
     {
       "$schema": "https://opencode.ai/config.json",
@@ -280,3 +370,109 @@ data:
         ]
       }
     }
+  # OpenShell sandbox policies, one per profile (see run-agent.sh). Everything not listed is denied. default (agent, verify fix attempts): the model, Maven Central and the npm registry, no GitHub.
+  policy-default.yaml: |
+    version: 1
+    filesystem_policy:
+      include_workdir: true
+      read_only: [/usr, /lib, /lib64, /bin, /sbin, /etc, /opt, /proc, /dev/urandom]
+      read_write: [/tmp, /sandbox]
+    landlock:
+      compatibility: best_effort
+    network_policies:
+      model:
+        name: local model
+        endpoints:
+          - host: qwen38-flash.ai.svc.cluster.local
+            port: 8000
+            allowed_ips: [172.30.0.0/16]
+        binaries:
+          - path: /opt/app-root/src/.npm-global/lib/node_modules/opencode-ai/bin/opencode.exe
+          - path: /usr/bin/node-22
+          - path: /usr/bin/curl
+      maven_central:
+        name: Maven Central (no TLS inspection, the JVM does not trust the sandbox CA)
+        endpoints:
+          - host: repo.maven.apache.org
+            port: 443
+            tls: skip
+          - host: repo1.maven.org
+            port: 443
+            tls: skip
+        binaries:
+          - path: /opt/java/bin/java
+          - path: /usr/bin/curl
+      npm_registry:
+        name: npm registry, read only
+        endpoints:
+          - host: registry.npmjs.org
+            port: 443
+            protocol: rest
+            enforcement: enforce
+            access: read-only
+        binaries:
+          - path: /usr/bin/node-22
+          - path: /usr/bin/curl
+  # requirements (analyze step): the model only.
+  policy-requirements.yaml: |
+    version: 1
+    filesystem_policy:
+      include_workdir: true
+      read_only: [/usr, /lib, /lib64, /bin, /sbin, /etc, /opt, /proc, /dev/urandom]
+      read_write: [/tmp, /sandbox]
+    landlock:
+      compatibility: best_effort
+    network_policies:
+      model:
+        name: local model
+        endpoints:
+          - host: qwen38-flash.ai.svc.cluster.local
+            port: 8000
+            allowed_ips: [172.30.0.0/16]
+        binaries:
+          - path: /opt/app-root/src/.npm-global/lib/node_modules/opencode-ai/bin/opencode.exe
+          - path: /usr/bin/node-22
+          - path: /usr/bin/curl
+  # plan: the model and the GitHub API, limited to commenting on one repository (__REPO_FULL_NAME__ is replaced by run-agent.sh).
+  policy-plan.yaml: |
+    version: 1
+    filesystem_policy:
+      include_workdir: true
+      read_only: [/usr, /lib, /lib64, /bin, /sbin, /etc, /opt, /proc, /dev/urandom]
+      read_write: [/tmp, /sandbox]
+    landlock:
+      compatibility: best_effort
+    network_policies:
+      model:
+        name: local model
+        endpoints:
+          - host: qwen38-flash.ai.svc.cluster.local
+            port: 8000
+            allowed_ips: [172.30.0.0/16]
+        binaries:
+          - path: /opt/app-root/src/.npm-global/lib/node_modules/opencode-ai/bin/opencode.exe
+          - path: /usr/bin/node-22
+          - path: /usr/bin/curl
+      github_comment:
+        name: gh issue comment and gh pr comment on one repository
+        endpoints:
+          - host: api.github.com
+            port: 443
+            protocol: rest
+            enforcement: enforce
+            rules:
+              - allow:
+                  method: POST
+                  path: /graphql
+              - allow:
+                  method: GET
+                  path: /repos/__REPO_FULL_NAME__
+              - allow:
+                  method: GET
+                  path: /repos/__REPO_FULL_NAME__/**
+              - allow:
+                  method: POST
+                  path: /repos/__REPO_FULL_NAME__/issues/*/comments
+        binaries:
+          - path: /usr/local/bin/gh
+          - path: /usr/bin/curl

@@ -39,6 +39,11 @@ spec:
     - name: agent
       type: string
       default: opencode
+    # Where the coding agent runs: `none` is the step container, `openshell` an OpenShell sandbox with the network policy of the profile (policy-*.yaml in agent-config).
+    # openshell needs the secret openshell-client-tls in this namespace (see install/README.md)
+    - name: sandbox
+      type: string
+      default: none
   workspaces:
     - name: skills
     - name: work
@@ -136,9 +141,13 @@ spec:
           value: $(params.base-branch)
         - name: agent
           value: $(params.agent)
+        - name: sandbox
+          value: $(params.sandbox)
       taskSpec:
         params:
           - name: agent
+            type: string
+          - name: sandbox
             type: string
           - name: repo-url
             type: string
@@ -162,6 +171,10 @@ spec:
           - name: config
             configMap:
               name: agent-config
+          - name: openshell-tls
+            secret:
+              secretName: openshell-client-tls
+              optional: true
         steps:
           # Clone and branch. Holds the GitHub App key, the agent step does not.
           - name: prepare
@@ -236,6 +249,9 @@ spec:
               - name: config
                 mountPath: /config
                 readOnly: true
+              - name: openshell-tls
+                mountPath: /openshell-tls
+                readOnly: true
             computeResources:
               requests:
                 memory: 1Gi
@@ -252,6 +268,10 @@ spec:
                 value: /workspace/home
               - name: AGENT
                 value: $(params.agent)
+              - name: SANDBOX
+                value: $(params.sandbox)
+              - name: OPENSHELL_TLS_DIR
+                value: /openshell-tls
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
@@ -287,6 +307,9 @@ spec:
               - name: config
                 mountPath: /config
                 readOnly: true
+              - name: openshell-tls
+                mountPath: /openshell-tls
+                readOnly: true
             computeResources:
               requests:
                 memory: 1Gi
@@ -299,6 +322,10 @@ spec:
                 value: /workspace/home
               - name: AGENT
                 value: $(params.agent)
+              - name: SANDBOX
+                value: $(params.sandbox)
+              - name: OPENSHELL_TLS_DIR
+                value: /openshell-tls
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
@@ -345,6 +372,8 @@ spec:
           value: $(params.max-fix-attempts)
         - name: agent
           value: $(params.agent)
+        - name: sandbox
+          value: $(params.sandbox)
     - name: publish
       runAfter:
         - verify

@@ -20,6 +20,10 @@ spec:
       type: string
       default: opencode
       description: opencode or claude-code. Picks the image and the CLI of the fix attempts.
+    - name: sandbox
+      type: string
+      default: none
+      description: none, or openshell to run the fix attempts in an OpenShell sandbox (needs the secret openshell-client-tls).
   workspaces:
     - name: work
       mountPath: /workspace
@@ -27,6 +31,10 @@ spec:
     - name: config                 # agent settings and run-agent.sh, used by the fix attempts
       configMap:
         name: agent-config
+    - name: openshell-tls
+      secret:
+        secretName: openshell-client-tls
+        optional: true
   steps:
     - name: verify
       image: quay.io/pminkows/$(params.agent):latest
@@ -34,6 +42,9 @@ spec:
       volumeMounts:
         - name: config
           mountPath: /config
+          readOnly: true
+        - name: openshell-tls
+          mountPath: /openshell-tls
           readOnly: true
       computeResources:
         requests:
@@ -51,6 +62,10 @@ spec:
           value: /workspace/home
         - name: AGENT
           value: $(params.agent)
+        - name: SANDBOX
+          value: $(params.sandbox)
+        - name: OPENSHELL_TLS_DIR
+          value: /openshell-tls
       # Build and test the working tree after the agent step. When the build fails, the agent gets the log and fixes it
       # (up to MAX_FIX_ATTEMPTS times, within VERIFY_BUDGET_MINUTES). It never fails the step: the outcome is written to
       # /workspace/out/verify-note.md (always) and /workspace/out/verify-failed (only when the build stays red).
