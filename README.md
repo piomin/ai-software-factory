@@ -4,12 +4,12 @@ A self-hosted "software factory" that turns GitHub issues and comments into pull
 GitHub events are received by Tekton Triggers, executed as Tekton pipelines, and handled by a
 coding agent ([OpenCode](https://opencode.ai)) that talks to an open model served by
 [vLLM](https://docs.vllm.ai) on GPU nodes in the same cluster. Nothing leaves the cluster except
-the calls to GitHub. The agent can run in a sandbox of its own: an
+the calls to GitHub. The agent always runs in a sandbox of its own: an
 [OpenShell](https://docs.nvidia.com/openshell) sandbox pod, created through the OpenShift Agent Sandbox
 operator, with a policy that lists the only hosts it may reach (section 6.10).
 
 ![AI Software Factory overview](docs/images/factory-overview.svg)
-*The factory at a glance: two ways in (a GitHub event, or the hourly scan of `requirements` issues), Tekton on OpenShift, the coding agent, the model on vLLM, the pull request with human approval, and the loop back: a merged pull request closes its task issue and the next scan releases the tasks that were waiting.*
+*The factory at a glance: two ways in (a GitHub event, or the hourly scan of `requirements` issues), Tekton on OpenShift, the coding agent (in an OpenShell sandbox that the OpenShell gateway and the Agent Sandbox operator create), the model on vLLM, the pull request with human approval, and the loop back: a merged pull request closes its task issue and the next scan releases the tasks that were waiting.*
 
 ```
 GitHub (issue, comment, review)
@@ -156,7 +156,7 @@ The pipelines always run the agent in an OpenShell sandbox (section 6.10), so al
 6. 
 
 ![Installed operators in the OpenShift console](docs/images/operators-installed.png)
-*Installed Operators: Node Feature Discovery, NVIDIA GPU Operator and Red Hat OpenShift Pipelines.*
+*Installed Operators: Node Feature Discovery, NVIDIA GPU Operator, Red Hat OpenShift Pipelines and Red Hat build of Agent Sandbox (the Deployment Validation Operator comes with ROSA).*
 
 Verify:
 
