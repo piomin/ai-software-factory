@@ -39,11 +39,6 @@ spec:
     - name: agent
       type: string
       default: opencode
-    # Where the coding agent runs: `none` is the step container, `openshell` an OpenShell sandbox with the network policy of the profile (policy-*.yaml in agent-config).
-    # openshell needs the secret openshell-client-tls in this namespace (see install/README.md)
-    - name: sandbox
-      type: string
-      default: none
   workspaces:
     - name: skills
     - name: work
@@ -141,13 +136,9 @@ spec:
           value: $(params.base-branch)
         - name: agent
           value: $(params.agent)
-        - name: sandbox
-          value: $(params.sandbox)
       taskSpec:
         params:
           - name: agent
-            type: string
-          - name: sandbox
             type: string
           - name: repo-url
             type: string
@@ -268,8 +259,6 @@ spec:
                 value: /workspace/home
               - name: AGENT
                 value: $(params.agent)
-              - name: SANDBOX
-                value: $(params.sandbox)
               - name: OPENSHELL_TLS_DIR
                 value: /openshell-tls
             script: |
@@ -322,8 +311,6 @@ spec:
                 value: /workspace/home
               - name: AGENT
                 value: $(params.agent)
-              - name: SANDBOX
-                value: $(params.sandbox)
               - name: OPENSHELL_TLS_DIR
                 value: /openshell-tls
             script: |
@@ -372,8 +359,6 @@ spec:
           value: $(params.max-fix-attempts)
         - name: agent
           value: $(params.agent)
-        - name: sandbox
-          value: $(params.sandbox)
     - name: publish
       runAfter:
         - verify

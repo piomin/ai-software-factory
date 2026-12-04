@@ -17,14 +17,13 @@ data:
       -H "Authorization: Bearer ${header}.${payload}.${signature}" \
       -H "Accept: application/vnd.github+json" \
       "https://api.github.com/app/installations/${GITHUB_APP_INSTALLATION_ID}/access_tokens" | jq -er .token
-  # Runs the coding agent chosen by $AGENT (opencode or claude-code) with the settings of a profile. Usage: bash /config/run-agent.sh <default|plan|requirements> <prompt>
-  # Runs the coding agent chosen by $AGENT (opencode or claude-code) with the settings of a profile, in this container or (SANDBOX=openshell) in an OpenShell sandbox. Usage: bash /config/run-agent.sh <default|plan|requirements> <prompt>
+  # Runs the coding agent chosen by $AGENT (opencode or claude-code) with the settings of a profile, always in an OpenShell sandbox (never in the step container). Usage: bash /config/run-agent.sh <default|plan|requirements> <prompt>
   run-agent.sh: |
     #!/usr/bin/env bash
     # Runs the coding agent chosen by $AGENT (opencode or claude-code) with the settings of a profile.
     # Usage: bash /config/run-agent.sh <default|plan|requirements> <prompt>
-    # SANDBOX=openshell runs the agent in an OpenShell sandbox with the network policy of the profile (policy-<profile>.yaml),
-    # any other value runs it in this container.
+    # The agent always runs in an OpenShell sandbox with the network policy of the profile (policy-<profile>.yaml);
+    # there is no way to run it in the step container.
     set -euo pipefail
     profile="$1"; prompt="$2"
     CONFIG="${CONFIG_DIR:-/config}"; WS="${WORKSPACE:-/workspace}"
@@ -34,14 +33,6 @@ data:
       *) echo "Unknown profile: $profile" >&2; exit 2 ;;
     esac
     AGENT="${AGENT:-opencode}"
-
-    if [ "${SANDBOX:-none}" != openshell ]; then
-      case "$AGENT" in
-        opencode) OPENCODE_CONFIG="$CONFIG/opencode${suffix}.json" exec opencode run "$prompt" ;;
-        claude-code) exec claude -p "$prompt" --settings "$CONFIG/claude-settings${suffix}.json" ;;
-        *) echo "Unknown agent: $AGENT" >&2; exit 2 ;;
-      esac
-    fi
 
     # --- OpenShell ---
     # The CLI, unless the image has it (release asset, checked against the published checksums)
@@ -64,7 +55,10 @@ data:
       mkdir -p "$mtls"
       cp "$OPENSHELL_TLS_DIR/ca.crt" "$OPENSHELL_TLS_DIR/tls.crt" "$OPENSHELL_TLS_DIR/tls.key" "$mtls/"
       chmod 600 "$mtls/tls.key"
-      openshell gateway add "${OPENSHELL_ENDPOINT:-https://openshell.openshell.svc.cluster.local:8080}" --local --name "$gw" >/dev/null
+      # A second call in the same pod (plan, then agent) finds the gateway registered by the first one
+      if ! add_out="$(openshell gateway add "${OPENSHELL_ENDPOINT:-https://openshell.openshell.svc.cluster.local:8080}" --local --name "$gw" 2>&1)"; then
+        case "$add_out" in *"already exists"*) ;; *) echo "$add_out" >&2; exit 1 ;; esac
+      fi
     fi
 
     work="$(mktemp -d)"

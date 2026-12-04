@@ -39,10 +39,9 @@ OpenShift Route ──► EventListener (Tekton Triggers)
 | `pr-comment-agent` | a pull request review or review comment | Reads the whole PR conversation, pushes the requested change to the PR branch (or answers a question) and replies on the PR. |
 | `requirements-agent` | the hourly `requirements-scan` CronJob, for open issues labeled `requirements` | Compares the requirements with the code and creates the task issues in dependency order, at most 3 open at a time (section 6.9). Each task issue then runs through `issue-agent`. |
 
-Two parameters of every pipeline choose how the agent runs. `agent` is `opencode` (the default) or
-`claude-code`; both talk to the same local model. `sandbox` is `none` (the default: the agent runs in the
-step container) or `openshell` (the agent runs in an OpenShell sandbox with the network policy of its step,
-section 6.10).
+The `agent` parameter of every pipeline chooses the coding agent: `opencode` (the default) or
+`claude-code`; both talk to the same local model. The agent always runs in an OpenShell sandbox with the network policy of its step
+(section 6.10); there is no setting that runs it in the step container.
 
 Every trigger only accepts events from users whose `author_association` is `OWNER`, `MEMBER` or
 `COLLABORATOR`. New issues are also accepted from the GitHub App itself (the task issues that the
@@ -150,7 +149,7 @@ Install from OperatorHub, in this order:
 3. **Red Hat OpenShift Pipelines** (Tekton Pipelines and Tekton Triggers). It provides the
    `github` and `cel` cluster interceptors and the `pipeline` service account.
 
-Only if the agents should run in sandboxes (section 6.10), also install, after the three above:
+The pipelines always run the agent in an OpenShell sandbox (section 6.10), so also install, after the three above:
 
 4. **Agent Sandbox operator**. It provides the `Sandbox` API that OpenShell uses to start the sandbox pods.
 5. The **OpenShell gateway**, with Helm (section 6.10).
@@ -694,7 +693,7 @@ oc apply -f agents/configmap-agent-config.yaml
 The steps that run the agent call `bash /config/run-agent.sh <default|plan|requirements> "<prompt>"`
 instead of `opencode run`. The profile picks the settings (`opencode.json`, `opencode-plan.json` or
 `opencode-requirements.json`, or the Claude Code equivalent), `AGENT` picks `opencode` or `claude-code`
-(and the image `quay.io/pminkows/<agent>:latest` of the step), and `SANDBOX` picks where it runs.
+(and the image `quay.io/pminkows/<agent>:latest` of the sandbox). It always starts a sandbox, it never runs the agent in the step container.
 
 ### 6.2 Listener service account and RBAC
 
@@ -763,8 +762,8 @@ pipeline are shared `Task` resources (`tekton/task-*.yaml`), referenced with `ta
 The pipelines keep only what differs: the event parameters and the `prepare`, `plan`, `agent` and
 `publish` logic. Two optional parameters control `verify`: `verify-command` (default:
 `mvn -B -ntp verify` when there is a `pom.xml`, `skip` disables it) and `max-fix-attempts`
-(default `3`). Two more parameters choose the agent (`agent`, section 6.1) and where it runs (`sandbox`,
-section 6.10). Two workspaces are volumes that every `PipelineRun` creates for itself: `skills`
+(default `3`). One more parameter chooses the agent (`agent`, section 6.1); it always runs in an OpenShell sandbox
+(section 6.10). Two workspaces are volumes that every `PipelineRun` creates for itself: `skills`
 (the unpacked skills) and `work` (the clone, the plan and the summary, shared by all tasks after
 `fetch-skills`).
 
@@ -1333,9 +1332,9 @@ oc apply -f tekton/serviceaccount-requirements-scheduler.yaml -f tekton/role-req
 oc apply -f tekton/cronjob-requirements-scan.yaml   # set REPOS first (default: the showcase repository)
 ```
 
-### 6.10 Agent in an OpenShell sandbox (optional)
+### 6.10 Agent in an OpenShell sandbox
 
-With `-p sandbox=openshell` the `plan`, `agent` and `analyze` steps (and the fix attempts of `verify`) do not
+The `plan`, `agent` and `analyze` steps (and the fix attempts of `verify`) do not
 run the agent in their own container. `run-agent.sh` starts an [OpenShell](https://docs.nvidia.com/openshell)
 sandbox from `quay.io/pminkows/<agent>:latest` with the policy of the step, uploads the repository and the
 other inputs, runs the agent there, downloads the repository and `out/` back and deletes the sandbox. The
@@ -1376,15 +1375,14 @@ do, so the npm registry has method rules: reads only). Binaries are listed by th
 To open another host, add an `endpoints` entry with its binaries to the policy in the ConfigMap, for example
 for a private Maven repository; `openshell policy lint` checks a policy file offline.
 
-**Try it:** start a run with `-p sandbox=openshell` (for example `tkn pipeline start issue-agent -p sandbox=openshell ...`).
-The log of the agent step starts with `=== OpenShell sandbox ... ===`. While a sandbox exists, `openshell sandbox list`
+**Try it:** every run uses the sandbox. The log of the agent step starts with `=== OpenShell sandbox ... ===`. While a sandbox exists, `openshell sandbox list`
 and `openshell logs <name> --source sandbox` (with the CLI and a port-forward to `svc/openshell`) show it and the
 allowed and denied connections.
 
 What this does not do yet: the `plan` step still gets the GitHub token as a file in the sandbox (the policy limits what
 it can reach with it; a provider would hide the value from the agent), and the client certificate is transport security
-only, so any pod that can read the secret can use the gateway (OIDC would fix that). The default is `sandbox=none`; the
-sandbox path was run end to end against a stub in place of the model.
+only, so any pod that can read the secret can use the gateway (OIDC would fix that). The agent never runs in the step container; the
+sandbox path was first run end to end against a stub in place of the model, then with the real model (plan step of a showcase issue).
 
 ## 7. Connect GitHub to the cluster
 
@@ -1446,7 +1444,7 @@ usually means a wrong secret.
 | The EventListener pod crash-loops with `cannot list resource "clusterinterceptors"` | Apply `tekton/clusterrolebinding-issue-agent-listener.yaml` (section 6.2). |
 | A rerun fails with `pvc ... not found` | You deleted a `PipelineRun` and redelivered the webhook at once. The volume names depend on the run name, so the new run picked up volumes that were then garbage-collected. Delete the run, wait until `oc get pvc -n agents` no longer lists its volumes, then redeliver. |
 | `requirements-agent` fails with "The agent did not write a JSON array" | The model ran out of output or time before writing `issues.json`. Check `oc logs <pod> -c step-analyze -n agents` and the generation speed in the vLLM log; the skill asks for a first draft early (section 6.9). |
-| With `sandbox=openshell` the step fails with `No active gateway` or a TLS error | The secret `openshell-client-tls` must exist in `agents` (section 6.10) and the gateway pod must be running: `oc -n openshell get pods`. |
+| The agent step fails with `No active gateway` or a TLS error | The secret `openshell-client-tls` must exist in `agents` (section 6.10) and the gateway pod must be running: `oc -n openshell get pods`. |
 | The agent in the sandbox cannot reach the model or a package repository | `policy_denied` in `openshell logs <sandbox> --source sandbox`: add the host and the binary to the policy in `agent-config`; for the model, check `allowed_ips`. |
 | Maven fails in the sandbox with `PKIX path building failed` | The endpoint must be `tls: skip` (the JVM does not trust the inspection CA of the sandbox proxy). |
 | A webhook redelivery does nothing | The `PipelineRun` of that event already exists (`oc get pipelinerun -n agents`). Delete it to run the event again. |
@@ -1465,7 +1463,7 @@ usually means a wrong secret.
 - Comments on pull requests that start with `@ai` are not handled by `issue-comment-agent`
   (the trigger skips pull requests). Pull requests are handled by the review triggers.
 - The OpenShell sandbox (section 6.10) needs the Agent Sandbox operator and a CNI that enforces `NetworkPolicy`. A sandbox has its own volume, so the repository is uploaded and downloaded
-  around the agent run, which adds time for large repositories. The sandbox path is off by default.
+  around the agent run, which adds time for large repositories. The agent always runs in the sandbox; there is no switch to turn it off.
 
 ## 11. Possible next steps
 

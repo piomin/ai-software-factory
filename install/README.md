@@ -38,7 +38,7 @@ Update as you go.
 - [x] Phase 3: GPU machine pools in every AZ, one node running (gpu-c, us-east-2c)
 - [x] Phase 4: operators and custom resources installed
 - [x] Phase 5: verified, factory deployed from `master` (requirements agent from PR #2 not deployed)
-- [ ] Phase 6 (optional): OpenShell, so that the agents run in sandboxes with a policy (gateway installed, the pipelines can use it with `-p sandbox=openshell`)
+- [x] Phase 6: OpenShell, so that the agents always run in sandboxes with a policy (gateway installed, the pipelines have no other mode)
 
 ## Phase 0: preconditions
 
@@ -148,6 +148,83 @@ GPU specifics: Blackwell needs a recent driver and, as far as I know, the **open
 
 Then `oc new-project ai` and `oc new-project agents`.
 
+## Phase 4b: model weights (download them before the first model start)
+
+Do **not** let vLLM download the weights itself. `RedHatAI/Qwen3.8-Flash-Next-NVFP4` is 186.5 GB (five safetensors files, the biggest 102 GB). What happened on 2026-12-04 in eu-central-1 when the model pod did it:
+
+- vLLM fetches each file over one stream and prints no progress. The rate started at 30-40 MB/s, then fell to 1-3 MB/s with long stalls (streams stuck in `CLOSE-WAIT`). After 4 hours about 100 GB were on the volume, none of the files complete.
+- The download does not resume. After a restart the client created new `*.incomplete` files next to the old ones (about 98 GB of dead files on the PVC) and started again.
+- The startup probe (`failureThreshold: 240` x 15 s = 1 h) kills the container in the middle of the download, which is exactly such a restart. Raising it only postpones the kill.
+- It was not the network. The NAT gateway showed no port allocation errors or drops, a single `curl` in the cluster got 16-26 MB/s, 8 parallel ranged streams 81 MB/s and 64 streams 475 MB/s in total. The library client with one stream per file was the bottleneck. Switching off Xet (`HF_HUB_DISABLE_XET=1`) gave a fast start and then the same collapse.
+
+Download the weights with a Job that fetches ranges in parallel and retries each range on its own. `download-weights.py` (next to this file) splits every LFS file into 256 MB ranges, fetches them with 64 streams, restarts a stream that stalls or runs below 0.5 MB/s, records finished ranges next to the file (a restart resumes), checks the SHA-256 of each file and finally calls `snapshot_download`, which only fetches the small files and links the snapshot. The files land in the layout of the Hugging Face cache (`blobs/<sha256>`), so vLLM finds them without any setting.
+
+```bash
+oc apply -f ai/pvc-qwen38-flash-cache.yaml          # the Job and the model use the same volume; the secret hf-token must exist
+oc create configmap hf-parallel-download -n ai --from-file=dl.py=install/download-weights.py
+
+cat <<'EOF' | oc apply -n ai -f -
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: qwen38-flash-download
+spec:
+  backoffLimit: 20
+  template:
+    metadata:
+      labels:
+        app: qwen38-flash-download
+    spec:
+      restartPolicy: OnFailure
+      nodeSelector:                              # the volume is in one AZ; the GPU node already has the 25 GB vLLM image
+        topology.kubernetes.io/zone: <az-of-the-gpu-node>
+        node-role.kubernetes.io/gpu: ""
+      containers:
+      - name: download
+        image: registry.redhat.io/rhaii-preview/vllm-cuda-rhel9:v0.31.0    # same image as the model, it has huggingface_hub and httpx
+        command: ["python3", "/scripts/dl.py"]
+        env:
+        - {name: HF_HOME, value: /cache/hf}
+        - {name: HF_HUB_OFFLINE, value: "0"}     # the image sets it to 1
+        - {name: HF_HUB_DISABLE_XET, value: "1"}
+        - {name: HF_HUB_DISABLE_PROGRESS_BARS, value: "1"}
+        - {name: STREAMS, value: "64"}
+        - name: HUGGING_FACE_HUB_TOKEN
+          valueFrom:
+            secretKeyRef: {name: hf-token, key: token}
+        resources:
+          requests: {cpu: "4", memory: 8Gi}      # no GPU requested
+        volumeMounts:
+        - {name: cache, mountPath: /cache/hf, subPath: hf}
+        - {name: scripts, mountPath: /scripts, readOnly: true}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities: {drop: [ALL]}
+          runAsNonRoot: true
+          seccompProfile: {type: RuntimeDefault}
+      volumes:
+      - name: cache
+        persistentVolumeClaim:
+          claimName: qwen38-flash-cache
+      - name: scripts
+        configMap:
+          name: hf-parallel-download
+EOF
+
+oc logs -f job/qwen38-flash-download -n ai       # lines "cache=<MB> <percent> rate=<MB/s>"; slow streams are retried silently, other errors show up as "retry ..." lines
+```
+
+Done when the log ends with `DONE .../snapshots/<commit>`. Then:
+
+```bash
+oc delete job qwen38-flash-download -n ai
+oc scale deployment/qwen38-flash -n ai --replicas=1
+```
+
+The model pod mounts the **same PVC** (`qwen38-flash-cache`, `subPath: hf` at `/cache/hf`, `HF_HOME=/cache/hf`), finds all files in the cache and downloads nothing; the startup only loads the weights from the volume into the GPUs. The volume is `ReadWriteOnce`, so scale the model to 0 while the Job runs and delete the Job before scaling the model up.
+
+Measured: 150-180 MB/s over the first half of the weights (88 GB in about 8 minutes). To resume after an interruption run the same Job again; finished ranges are kept. Delete any `*.incomplete` and `*.dl`/`*.done` files of an abandoned attempt only when you start over (a temporary pod that mounts the PVC does it; the layout is `hf/hub/models--RedHatAI--Qwen3.8-Flash-Next-NVFP4/blobs/`).
+
 ## Phase 5: verify and hand over
 
 ```bash
@@ -160,7 +237,7 @@ oc get sc                                                                # defau
 ```
 
 Then continue with the top-level `README.md` from section 2 (GitHub App) and 3 (secrets). The **user** supplies the GitHub App, webhook secret and
-Hugging Face token. The model deployments in `ai/` ship with `replicas: 0`; scale up only one (each needs both GPUs). For the requirements agent apply the
+Hugging Face token. The model deployments in `ai/` ship with `replicas: 0`; download the weights first (Phase 4b), then scale up only one (each needs both GPUs). For the requirements agent apply the
 objects listed in README section 6.9.
 
 ## Capacity: test it directly before building a cluster
@@ -197,8 +274,11 @@ The first real signal is the pool: if no node after about 5 minutes, check Cloud
 | GPU node `Ready` but no `nvidia.com/gpu` | NFD label missing or the `ClusterPolicy` not ready: `oc get pods -n nvidia-gpu-operator`; check the driver pod logs (open kernel modules for Blackwell) |
 | Model pod `Pending` | taint not on the node, or `nvidia.com/gpu` not allocatable, or both deployments scaled up (4 GPUs needed) |
 | Pods cannot pull vLLM images | pull secret / access to `registry.redhat.io` |
+| Model pod `Running 0/1` for a long time, the log stops after "Loading model" | vLLM is downloading the weights, slowly and without progress output; `oc exec ... -- du -sm /cache/hf` shows whether it grows. Scale to 0 and use Phase 4b |
+| Model pod restarted once, the volume is full of `*.incomplete` files | the startup probe killed the container during the download and the client did not resume; clean the volume and use Phase 4b |
+| The download Job logs `IncompleteSnapshotError ... OfflineModeIsEnabled` | the vLLM image sets `HF_HUB_OFFLINE=1`; set `HF_HUB_OFFLINE=0` in the Job |
 
-## Phase 6 (optional): OpenShell
+## Phase 6: OpenShell
 
 Runs the coding agent in a sandbox pod with a policy (egress allow list, read-only filesystem) instead of in the Tekton step pod. Not used by the pipelines yet.
 Source: <https://docs.nvidia.com/openshell/kubernetes/openshift>. Check the chart values with `helm show values` before use.
@@ -221,7 +301,7 @@ Needs OpenShift 4.19 or later (Landlock in the node kernel; 5.0 nodes have 6.12)
 3. **CLI** on the laptop: the `install.sh` of the project also starts a local gateway as a Homebrew service. For a client only, take the release asset
    (`openshell-aarch64-apple-darwin.tar.gz` from `github.com/ai-openshell/openshell/releases`), verify it against `openshell-checksums-sha256.txt` and put `openshell` in `~/.local/bin`.
    Use the CLI version of the chart. Reach the gateway with `oc -n openshell port-forward svc/openshell 8080:8080` and `openshell gateway add`.
-4. **Tekton.** The pipelines have a `sandbox` parameter (`none`, the default, or `openshell`). With `openshell`, `run-agent.sh` (in `agent-config`) starts a sandbox
+4. **Tekton.** The pipelines have no switch for this: `run-agent.sh` (in `agent-config`) starts a sandbox
    from `quay.io/pminkows/<agent>:latest` with the policy of the profile (`policy-default.yaml`, `policy-plan.yaml`, `policy-requirements.yaml` in the same ConfigMap),
    uploads the repository, `out/`, the issue files and the agent settings, runs the agent, downloads the repository and `out/` back and deletes the sandbox.
    Prompts that mention `/workspace/...` are rewritten to `/sandbox/...`. The CLI is downloaded by the script (release asset, checked against the published checksums) unless the image has it.
@@ -232,7 +312,7 @@ Needs OpenShift 4.19 or later (Landlock in the node kernel; 5.0 nodes have 6.12)
      | jq '{apiVersion,kind,type,metadata:{name:"openshell-client-tls",namespace:"agents"},data}' | oc apply -f -
    ```
 
-   Start a run with `-p sandbox=openshell`. The policies are tested on a sandbox; the model rule uses `allowed_ips: [172.30.0.0/16]` (the service network), without it the
+   Every run uses the sandbox. The policies are tested on a sandbox; the model rule uses `allowed_ips: [172.30.0.0/16]` (the service network), without it the
    in-cluster name does not resolve in the sandbox.
 5. **Things learned while testing:** the sandbox name is at most 19 characters; `sandbox upload` skips `.git` unless `--no-git-ignore`; upload of a directory to `/sandbox`
    gives `/sandbox/<dir>`, download of a directory puts its contents directly into the destination; files of a mounted ConfigMap are symlinks and are not uploaded, copy them with `cp -L` first;
@@ -267,6 +347,10 @@ Needs OpenShift 4.19 or later (Landlock in the node kernel; 5.0 nodes have 6.12)
 | 2026-12-03 | **Cluster `factory-north` in eu-north-1** (HCP 5.0.1, 3x m5.xlarge, network stack `factory-north`, pool `gpu-1c`). `factory-east` (us-east-2) could never get a second g7e.12xlarge and the whole of us-east-2, eu-central-1 had `InsufficientInstanceCapacity` (also for `create-capacity-reservation`); a capacity reservation (`create-capacity-reservation`, open, 1x g7e.12xlarge) held in eu-north-1c, the node launched on it, then the reservation was cancelled (the running instance stays). A first `rosa create cluster` ended in `OCM5003` (AWS client for provisioning, IAM propagation after the new roles): deleting and recreating the empty cluster on the same network, OIDC config and roles worked. |
 | 2026-12-03 | OpenShell (Phase 6): Agent Sandbox operator 0.9.0 and chart 0.1.11 installed on `factory-north`, gateway pod running. Sandboxes start (kernel 6.12, restricted-v2 SCC). **GPU Operator:** the driver pod crash-loops on 5.0.1 (RHCOS 10.2, kernel 6.12): `modprobe -a i2c_core ...` in the driver container fails with "Module i2c_core not found" although `i2c-core` is built into the kernel, so `ClusterPolicy` stays `notReady` and no `nvidia.com/gpu`; worked on 4.22 (RHEL 9.8) before. Not resolved. |
 | 2026-12-03 | OpenShell and Tekton: policies and `run-agent.sh` tested with a stub service in place of the model, also from a pod in `agents` (gateway over mTLS, sandbox, upload, agent, download). `agent-config` and the secret `openshell-client-tls` applied in `agents` on `factory-north`; the rest of the factory is not deployed there. |
+| 2026-12-04 | **Cluster `rosa-gpu-eu` in eu-central-1** (account 2, HCP 4.22.22, network stack `rosa-gpu` with VPC `vpc-05bc273782b93cca1`, managed OIDC `2ug21i9aos8lhj57efvs7r50nir05sna`, operator roles prefix `rosa-gpu-eu`). g7e.12xlarge was offered in 1a and 1b (quota 768); an **open capacity reservation** (`create-capacity-reservation`, 1x, no end date) in eu-central-1a succeeded on the first try and the GPU node (pool `gpu`, subnet in 1a, not tainted) launched on it within minutes, so the reservation is fully used and costs nothing extra while the node runs. Default pool 2x m5.xlarge plus pool `workers-2` for the third worker (the default HCP pool scales in multiples of the AZ count). NFD, GPU Operator v26.7.3 (`nvidia.com/gpu: 2`), Pipelines 1.24.4 (`coschedule` disabled), Agent Sandbox 0.9.0 and the OpenShell gateway (chart 0.1.11, `openshell-client-tls` copied to `agents`) installed; the factory and the requirements CronJob deployed from `master`. The plan above was read only after the operators were done: Pipelines, the namespaces and OpenShell were installed late, and the GPU pool has no `nvidia.com/gpu` taint (the manifests tolerate it but do not need it). |
+| 2026-12-04 | **Weights download (Phase 4b).** The model pod needed 4+ hours for 100 GB without finishing and lost everything on each restart (see Phase 4b). Fixed by a Job with `download-weights.py` (64 range streams, 150-180 MB/s). The live deployment was patched during the troubleshooting (`startupProbe.failureThreshold` 1000, `HF_HUB_DISABLE_XET` added and removed again); the manifests in `ai/` were not changed. |
+| 2026-12-04 | First real run (issue #91 of the showcase repository, started by the webhook) ran **without** the sandbox: the pipelines defaulted to `sandbox=none` and the TriggerTemplates do not pass the parameter, so every event from GitHub got `none`. The default was changed to `openshell` in the four pipelines and in `verify-build`; the requirements CronJob also gets the sandbox now, because it does not pass the parameter either. |
+| 2026-12-04 | Second real run (issue #93): the `plan` step ran in a sandbox with the real model (12 min) and posted the plan; the `agent` step failed at once with `Gateway 'factory' already exists`, because `run-agent.sh` registered the gateway on every call and both steps of a pod share `$HOME`. Fixed (an existing gateway is accepted). Also seen in the sandbox log: OpenCode tries to download `ripgrep` from github.com and the policy blocks it, so `Glob`/`Grep` fail and the agent falls back to `bash` (not fixed; options: ship `rg` from the step, put it in the image, or allow the release URL). Decision: the agent **always** runs in an OpenShell sandbox. The `none` branch of `run-agent.sh` and the `sandbox` parameter of the four pipelines and of `verify-build` were removed; the only place left that starts the agent is `openshell sandbox exec` inside the sandbox. |
 
 ## Sources
 
