@@ -109,6 +109,8 @@ drawings, not the official logos.
 │   ├── task-*.yaml                      shared tasks: fetch-skills, verify-build, report-failure, create-issues
 │   ├── pipeline-requirements-agent.yaml, cronjob-requirements-scan.yaml, role/rolebinding/serviceaccount-requirements-scheduler.yaml
 │   │                                    the requirements agent and the CronJob that starts it (section 6.9)
+│   ├── cronjob-agent-retry.yaml, role/rolebinding/serviceaccount-agent-retry.yaml
+│   │                                    the CronJob that retries failed agent runs (section 6.9.1)
 │   ├── resourcequota-agents.yaml        optional cap on parallel runs
 │   ├── route-new-issue.yaml             public HTTPS endpoint for the GitHub webhook
 │   └── serviceaccount-*.yaml, rolebinding-*.yaml   service account and RBAC for the EventListener
@@ -1330,6 +1332,28 @@ oc apply -k agents/skills
 oc apply -f tekton/task-create-issues.yaml -f tekton/pipeline-requirements-agent.yaml
 oc apply -f tekton/serviceaccount-requirements-scheduler.yaml -f tekton/role-requirements-scheduler.yaml -f tekton/rolebinding-requirements-scheduler.yaml
 oc apply -f tekton/cronjob-requirements-scan.yaml   # set REPOS first (default: the showcase repository)
+```
+
+### 6.9.1 Retrying failed runs
+
+The `agent-retry` CronJob (every 10 minutes, no AI) retries failed `issue-agent`, `issue-comment-agent` and
+`pr-comment-agent` runs. The runs of one event form a chain: the original run (fixed name from the trigger) and its
+retries `<name>-r1` and `<name>-r2`, which carry the labels `agents/retry-of` and `agents/retry-attempt`.
+
+- Only the **last** run of a chain is retried, and only when it failed (reason `Failed`). Two failed runs in a chain
+  give one new retry, not two.
+- Nothing is started while a run of the chain is still running, so a retry in progress is never retried, and nothing
+  once any run of the chain succeeded: the failed ones before it need no retry.
+- At most `MAX_RETRIES` (2) retries per event, so three runs in total. A cancelled or timed out run is not retried.
+- Failures older than `RETRY_WINDOW_HOURS` (6) are ignored, so a fresh install does not replay the history.
+- The retry is a copy of the `spec` of the failed run (same parameters, fresh workspaces) with a fixed name: an
+  overlapping scan gets HTTP 409 instead of starting a second run. Retries go through the same `ResourceQuota` as any run.
+- A run that failed after `git push` leaves its branch behind; the retry creates the same branch name and its push is
+  rejected. Delete the branch to let a retry through.
+
+```bash
+oc apply -f tekton/serviceaccount-agent-retry.yaml -f tekton/role-agent-retry.yaml -f tekton/rolebinding-agent-retry.yaml
+oc apply -f tekton/cronjob-agent-retry.yaml
 ```
 
 ### 6.10 Agent in an OpenShell sandbox
