@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1520" height="812" viewBox="0 0 1520 812">
-<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#1F2A44"/></marker></defs>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#1F2A44"/></marker><marker id="ahs" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#B45309"/></marker></defs>
 <rect width="1520" height="812" fill="#FFFFFF"/>
 <text x="24" y="38" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="28" font-weight="700" fill="#1F2A44">AI Software Factory</text>
 <text x="24" y="62" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#5B6678">Two ways in: a GitHub event, or a scheduled scan of requirements issues  -&gt;  Tekton on OpenShift  -&gt;  coding agent  -&gt;  model on vLLM  -&gt;  pull request  -&gt;  human approval</text>
@@ -20,6 +20,7 @@
 <text x="104" y="468" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#5B6678">the task issues</text>
 <rect x="270" y="100" width="1210" height="476" rx="18" fill="#FFF6F6" stroke="#EE0000" stroke-width="2.2"/>
 <text x="288" y="124" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#B91C1C">OPENSHIFT CLUSTER</text>
+<text x="512" y="124" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#5B6678">+ AGENT SANDBOX OPERATOR AND OPENSHELL: THE AGENTS RUN IN POLICY-LIMITED SANDBOXES</text>
 <text x="290" y="150" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#5B6678">SCHEDULED</text>
 <text x="290" y="362" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#5B6678">EVENT-DRIVEN</text>
 <line x1="290" y1="330" x2="1170" y2="330" stroke="#E8B4B4" stroke-width="1.4" stroke-dasharray="6 6"/>
@@ -38,9 +39,9 @@
 <rect x="890" y="162" width="250" height="110" rx="14" fill="#FFFFFF" stroke="#F59E0B" stroke-width="3.4"/>
 <g transform="translate(904,178) scale(0.9167)"><rect x="0" y="0" width="48" height="48" rx="11" fill="#211E1E"/><path d="M12 10 H36 V38 H12 Z M19 17 V31 H29 V17 Z" fill="#FFFFFF" fill-rule="evenodd"/><rect x="19" y="24" width="10" height="7" fill="#9B9B9B"/></g>
 <text x="958" y="198" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1F2A44">Coding agent</text>
-<text x="958" y="220" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">OpenCode +</text>
-<text x="958" y="238" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">requirements-breakdown</text>
-<text x="958" y="256" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">skill, reads the code</text>
+<text x="958" y="220" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">OpenCode + skill in an</text>
+<text x="958" y="238" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">OpenShell sandbox, egress</text>
+<text x="958" y="256" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">limited by policy</text>
 <rect x="290" y="374" width="230" height="110" rx="14" fill="#FFFFFF" stroke="#1E6FD9" stroke-width="2.4"/>
 <g transform="translate(304,390) scale(0.9167)"><path d="M5 8 H43 L28 26 V41 L20 36 V26 Z" fill="#1E6FD9" stroke="#1E6FD9" stroke-width="2" stroke-linejoin="round"/></g>
 <text x="358" y="410" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1F2A44">Tekton Triggers</text>
@@ -56,9 +57,9 @@
 <rect x="890" y="374" width="250" height="110" rx="14" fill="#FFFFFF" stroke="#F59E0B" stroke-width="3.4"/>
 <g transform="translate(904,390) scale(0.9167)"><rect x="0" y="0" width="48" height="48" rx="11" fill="#211E1E"/><path d="M12 10 H36 V38 H12 Z M19 17 V31 H29 V17 Z" fill="#FFFFFF" fill-rule="evenodd"/><rect x="19" y="24" width="10" height="7" fill="#9B9B9B"/></g>
 <text x="958" y="410" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#1F2A44">Coding agent</text>
-<text x="958" y="432" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">OpenCode in its own</text>
-<text x="958" y="450" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">pod, no GitHub</text>
-<text x="958" y="468" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">credentials</text>
+<text x="958" y="432" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">OpenCode in an OpenShell</text>
+<text x="958" y="450" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">sandbox, no GitHub, egress</text>
+<text x="958" y="468" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678">limited by policy</text>
 <rect x="1190" y="162" width="270" height="322" rx="14" fill="#FFFFFF" stroke="#1F9D55" stroke-width="2.4"/>
 <g transform="translate(1210,184) scale(1.1667)"><path d="M16 3 V11 M16 37 V45 M3 16 H11 M37 16 H45" stroke="#1F9D55" stroke-width="3.5" stroke-linecap="round"/><path d="M24 3 V11 M24 37 V45 M3 24 H11 M37 24 H45" stroke="#1F9D55" stroke-width="3.5" stroke-linecap="round"/><path d="M32 3 V11 M32 37 V45 M3 32 H11 M37 32 H45" stroke="#1F9D55" stroke-width="3.5" stroke-linecap="round"/><rect x="10" y="10" width="28" height="28" rx="5" fill="#1F9D55"/><rect x="17" y="17" width="14" height="14" rx="2" fill="#FFFFFF" fill-opacity="0.85"/></g>
 <text x="1278" y="214" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="19" font-weight="700" fill="#1F2A44">vLLM</text>
@@ -109,4 +110,17 @@
 <path d="M1085 752 V786 H1502 V84 H490 V160" fill="none" stroke="#5B6678" stroke-width="3" marker-end="url(#ah)" stroke-dasharray="9 7"/>
 <text x="1495" y="803" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5B6678" font-style="italic">a merged PR closes its task issue; the next scan releases the tasks whose dependencies are done</text>
 <g id="flow"><circle r="6.5" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"><animateMotion dur="7s" begin="0s" repeatCount="indefinite" path="M226 217 H1186"/></circle><circle r="6.5" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"><animateMotion dur="7s" begin="1.8s" repeatCount="indefinite" path="M226 429 H1186"/></circle><circle r="6.5" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"><animateMotion dur="5s" begin="3.2s" repeatCount="indefinite" path="M705 274 V306 H135 V372"/></circle><circle r="6.5" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"><animateMotion dur="4s" begin="2.4s" repeatCount="indefinite" path="M705 486 V540 H425 V618"/></circle><circle r="6.5" fill="#EE0000" stroke="#FFFFFF" stroke-width="2"><animateMotion dur="14s" begin="0s" repeatCount="indefinite" path="M1085 752 V786 H1502 V84 H490 V160"/></circle></g>
+<g id="sandbox-layer">
+<rect x="730" y="294" width="210" height="58" rx="12" fill="#FFFFFF" stroke="#F59E0B" stroke-width="2.4"/>
+<text x="745" y="317" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700" fill="#1F2A44">OpenShell gateway</text>
+<text x="745" y="336" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#5B6678">upload, exec, policy</text>
+<rect x="980" y="294" width="190" height="58" rx="12" fill="#FFFFFF" stroke="#326CE5" stroke-width="2.4"/>
+<text x="994" y="317" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#1F2A44">Agent Sandbox operator</text>
+<text x="994" y="336" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#5B6678">Sandbox API: a pod per run</text>
+<line x1="940" y1="323" x2="978" y2="323" stroke="#B45309" stroke-width="2.4" marker-end="url(#ahs)"/>
+<line x1="790" y1="274" x2="790" y2="292" stroke="#B45309" stroke-width="2.4" marker-end="url(#ahs)"/>
+<line x1="790" y1="372" x2="790" y2="354" stroke="#B45309" stroke-width="2.4" marker-end="url(#ahs)"/>
+<line x1="1075" y1="292" x2="1075" y2="274" stroke="#B45309" stroke-width="2.4" marker-end="url(#ahs)"/>
+<line x1="1075" y1="354" x2="1075" y2="372" stroke="#B45309" stroke-width="2.4" marker-end="url(#ahs)"/>
+</g>
 </svg>

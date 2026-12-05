@@ -1,0 +1,89 @@
+# Every 10 minutes: starts a retry of a failed issue-agent, issue-comment-agent or pr-comment-agent run. No AI here, only the decision.
+# The runs of one event form a chain: the original run (fixed name from the trigger) and its retries <name>-r1, <name>-r2
+# (label agents/retry-of). Only the last run of a chain is retried, never while one of the chain is still running, never
+# once one of the chain succeeded, and at most MAX_RETRIES times. Cancelled and timed out runs are not retried, nor are
+# failures older than RETRY_WINDOW_HOURS (so a new install does not replay the history). The retry name is fixed, so an
+# overlapping scan gets HTTP 409 instead of starting a second run.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: agent-retry
+  namespace: agents
+spec:
+  schedule: "*/10 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 300
+      template:
+        spec:
+          serviceAccountName: agent-retry
+          restartPolicy: Never
+          containers:
+            - name: retry
+              image: quay.io/pminkows/opencode:latest
+              env:
+                - name: MAX_RETRIES
+                  value: "2"
+                - name: RETRY_WINDOW_HOURS
+                  value: "6"
+                - name: HOME
+                  value: /tmp
+              command: [bash, -c]
+              args:
+              - |
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                # The agent image has no kubectl or oc: call the API with the service account token
+                sa=/var/run/secrets/kubernetes.io/serviceaccount
+                api=https://kubernetes.default.svc/apis/tekton.dev/v1/namespaces/agents/pipelineruns
+                call() { curl -s --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" "$@"; }
+
+                call --get --data-urlencode 'labelSelector=tekton.dev/pipeline in (issue-agent,issue-comment-agent,pr-comment-agent)' \
+                  "$api" > /tmp/runs.json
+                jq -e '.items' /tmp/runs.json > /dev/null || { echo "could not list the PipelineRuns: $(cat /tmp/runs.json)" >&2; exit 1; }
+
+                cat > /tmp/decide.jq <<'JQ'
+                # Input: PipelineRunList. Output: one PipelineRun per line to create (the retry of the last failed run of a chain).
+                def state: (.status.conditions // [] | map(select(.type == "Succeeded")) | first) as $c
+                  | if $c == null or $c.status == "Unknown" then "running"
+                    elif $c.status == "True" then "succeeded"
+                    elif $c.reason == "Failed" then "failed"
+                    else "other" end;
+                [.items[]
+                  | select(.spec.pipelineRef.name | IN("issue-agent", "issue-comment-agent", "pr-comment-agent"))
+                  | {run: ., state: state, root: (.metadata.labels["agents/retry-of"] // .metadata.name),
+                     attempt: ((.metadata.labels["agents/retry-attempt"] // "0") | tonumber)}]
+                | group_by(.root)[]
+                | select(all(.[]; .state != "succeeded" and .state != "running"))
+                | max_by(.attempt) as $last
+                | select($last.state == "failed" and $last.attempt < $max
+                    and ($now - ($last.run.status.completionTime // "1970-01-01T00:00:00Z" | fromdate)) < $window)
+                | ($last.attempt + 1) as $n
+                | {apiVersion: "tekton.dev/v1", kind: "PipelineRun",
+                   metadata: {name: "\($last.root)-r\($n)", namespace: $last.run.metadata.namespace,
+                              labels: {"agents/retry-of": $last.root, "agents/retry-attempt": ($n | tostring)}},
+                   spec: ($last.run.spec | del(.status))}
+                JQ
+                jq -c --argjson now "$(date +%s)" --argjson window "$((RETRY_WINDOW_HOURS * 3600))" --argjson max "$MAX_RETRIES" \
+                  -f /tmp/decide.jq /tmp/runs.json > /tmp/retries.jsonl
+                [ -s /tmp/retries.jsonl ] || { echo "nothing to retry"; exit 0; }
+
+                failed=0
+                while read -r run; do
+                  [ -n "$run" ] || continue
+                  name="$(jq -r .metadata.name <<<"$run")"
+                  code="$(curl -s -o /tmp/response.json -w '%{http_code}' --cacert "$sa/ca.crt" \
+                    -H "Authorization: Bearer $(cat "$sa/token")" -H 'Content-Type: application/json' \
+                    -X POST "$api" --data-binary "$run")"
+                  case "$code" in
+                    201) echo "retry started: $name" ;;
+                    409) echo "already started: $name" ;;
+                    *) echo "could not start $name (HTTP $code): $(jq -r '.message // .' /tmp/response.json)" >&2; failed=1 ;;
+                  esac
+                done < /tmp/retries.jsonl
+                exit "$failed"

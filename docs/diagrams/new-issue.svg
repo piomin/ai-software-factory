@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1400" height="930" viewBox="0 0 1400 930">
-<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#1F2A44"/></marker></defs>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#1F2A44"/></marker><marker id="ahs" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#B45309"/></marker></defs>
 <rect width="1400" height="930" fill="#FFFFFF"/>
 <text x="24" y="36" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#1F2A44">Scenario 1: new issue</text>
 <text x="24" y="58" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#5B6678">A project member opens an issue. The factory posts a plan, implements the change and opens a pull request that a human approves.</text>
@@ -147,5 +147,23 @@
 <text x="76" y="903" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#1F2A44">OpenCode</text>
 <g transform="translate(170,882) scale(0.6250)" opacity="0.45"><rect x="0" y="0" width="48" height="48" rx="11" fill="#D97757"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(0 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(40 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(80 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(120 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(160 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(200 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(240 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(280 24 24)"/><path d="M24 24 L24 7" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" transform="rotate(320 24 24)"/></g>
 <text x="210" y="903" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#5B6678">Claude Code (optional)</text>
-<text x="398" y="903" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#5B6678">The coding agent runs in the highlighted steps (plan, agent). Image: Dockerfile.opencode or Dockerfile.</text>
+<text x="398" y="903" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#5B6678">The coding agent runs in the highlighted steps (plan, agent), in an OpenShell sandbox. Image: Dockerfile.opencode or Dockerfile.</text>
+<g id="sandbox-layer">
+<rect x="930" y="316" width="270" height="164" rx="14" fill="#FFF7E6" stroke="#F2C06B" stroke-width="1.6"/>
+<text x="942" y="334" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#B45309">namespace: openshell</text>
+<rect x="942" y="342" width="246" height="32" rx="10" fill="#FFFFFF" stroke="#F59E0B" stroke-width="2"/>
+<text x="954" y="356" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#1F2A44">Sandbox pod: one per step</text>
+<text x="954" y="369" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5B6678">policy plan or default, deleted after the step</text>
+<rect x="942" y="390" width="246" height="32" rx="10" fill="#FFFFFF" stroke="#326CE5" stroke-width="2"/>
+<text x="954" y="404" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#1F2A44">Agent Sandbox operator</text>
+<text x="954" y="417" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5B6678">Sandbox API: creates the pod</text>
+<rect x="942" y="438" width="246" height="32" rx="10" fill="#FFFFFF" stroke="#F59E0B" stroke-width="2"/>
+<text x="954" y="452" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#1F2A44">OpenShell gateway</text>
+<text x="954" y="465" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="10.5" font-weight="400" fill="#5B6678">upload, exec, download, policy</text>
+<line x1="1000" y1="437" x2="1000" y2="424" stroke="#B45309" stroke-width="2" marker-end="url(#ahs)"/>
+<line x1="1000" y1="389" x2="1000" y2="376" stroke="#B45309" stroke-width="2" marker-end="url(#ahs)"/>
+<line x1="1010" y1="514" x2="1010" y2="482" stroke="#B45309" stroke-width="2.6" marker-end="url(#ahs)" marker-start="url(#ahs)"/>
+<path d="M868 514 V497 H962 V482" fill="none" stroke="#B45309" stroke-width="2.6" marker-end="url(#ahs)" marker-start="url(#ahs)"/>
+<text x="1030" y="504" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#B45309">upload, run, download</text>
+</g>
 </svg>
