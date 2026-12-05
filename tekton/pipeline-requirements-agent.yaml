@@ -208,6 +208,14 @@ spec:
                 echo "The agent did not write a JSON array to /workspace/out/issues.json"
                 exit 1
               fi
+              # Shape of every task: a missing or misnamed field would otherwise fail later in create-issues
+              if ! jq -e 'all(.[]; type == "object"
+                  and (.id | type == "string") and (.title | type == "string") and (.body | type == "string")
+                  and ((.depends_on // []) | type == "array"))' /workspace/out/issues.json > /dev/null 2>&1; then
+                echo "Every task in /workspace/out/issues.json needs string id, title and body and an array depends_on. File as written by the agent:"
+                cat /workspace/out/issues.json
+                exit 1
+              fi
     - name: create-issues
       runAfter:
         - analyze

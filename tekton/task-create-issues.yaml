@@ -89,9 +89,9 @@ spec:
         jq -e --argjson old "$old_plan" '
           (map(.id) + ($old | map(.id))) as $ids
           | length <= 15
-          and all(.[]; (.id | test("^[a-z0-9][a-z0-9-]{0,39}$"))
-            and (.title | length > 0 and length <= 120)
-            and (.body | length > 0)
+          and all(.[]; (.id | type == "string" and test("^[a-z0-9][a-z0-9-]{0,39}$"))
+            and (.title | type == "string" and length > 0 and length <= 120)
+            and (.body | type == "string" and length > 0)
             and (.depends_on | all(.[]; type == "string")))
           and ($ids | length) == ($ids | unique | length)
           and all(.[]; .depends_on | all(. as $d | $ids | index($d) != null))
@@ -99,7 +99,15 @@ spec:
             | reduce range(0; $p | length) as $_ ($p; (map(.id)) as $left | map(select(.depends_on | any(. as $d | $left | index($d) != null))))
             | length == 0)
         ' <<<"$new" > /dev/null \
-          || { echo "issues.json is not a valid task list: schema, duplicate id, unknown dependency or dependency cycle"; exit 1; }
+          || {
+            echo "issues.json is not a valid task list: schema, duplicate id, unknown dependency or dependency cycle"
+            echo "--- /workspace/out/issues.json as written by the agent"
+            cat /workspace/out/issues.json 2>&1 || true
+            echo
+            echo "--- tasks already planned (ids)"
+            jq -c 'map(.id)' <<<"$old_plan"
+            exit 1
+          }
 
         plan="$(jq -nc --argjson o "$old_plan" --argjson n "$new" '$o + $n')"
 
