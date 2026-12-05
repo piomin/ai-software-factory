@@ -27,6 +27,10 @@ spec:
     - name: config                 # agent settings and run-agent.sh, used by the fix attempts
       configMap:
         name: agent-config
+    - name: openshell-tls
+      secret:
+        secretName: openshell-client-tls
+        optional: true
   steps:
     - name: verify
       image: quay.io/pminkows/$(params.agent):latest
@@ -34,6 +38,9 @@ spec:
       volumeMounts:
         - name: config
           mountPath: /config
+          readOnly: true
+        - name: openshell-tls
+          mountPath: /openshell-tls
           readOnly: true
       computeResources:
         requests:
@@ -51,6 +58,8 @@ spec:
           value: /workspace/home
         - name: AGENT
           value: $(params.agent)
+        - name: OPENSHELL_TLS_DIR
+          value: /openshell-tls
       # Build and test the working tree after the agent step. When the build fails, the agent gets the log and fixes it
       # (up to MAX_FIX_ATTEMPTS times, within VERIFY_BUDGET_MINUTES). It never fails the step: the outcome is written to
       # /workspace/out/verify-note.md (always) and /workspace/out/verify-failed (only when the build stays red).

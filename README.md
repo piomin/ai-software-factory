@@ -4,10 +4,12 @@ A self-hosted "software factory" that turns GitHub issues and comments into pull
 GitHub events are received by Tekton Triggers, executed as Tekton pipelines, and handled by a
 coding agent ([OpenCode](https://opencode.ai)) that talks to an open model served by
 [vLLM](https://docs.vllm.ai) on GPU nodes in the same cluster. Nothing leaves the cluster except
-the calls to GitHub.
+the calls to GitHub. The agent always runs in a sandbox of its own: an
+[OpenShell](https://docs.nvidia.com/openshell) sandbox pod, created through the OpenShift Agent Sandbox
+operator, with a policy that lists the only hosts it may reach (section 6.10).
 
 ![AI Software Factory overview](docs/images/factory-overview.svg)
-*The factory at a glance: two ways in (a GitHub event, or the hourly scan of `requirements` issues), Tekton on OpenShift, the coding agent, the model on vLLM, the pull request with human approval, and the loop back: a merged pull request closes its task issue and the next scan releases the tasks that were waiting.*
+*The factory at a glance: two ways in (a GitHub event, or the hourly scan of `requirements` issues), Tekton on OpenShift, the coding agent (in an OpenShell sandbox that the OpenShell gateway and the Agent Sandbox operator create), the model on vLLM, the pull request with human approval, and the loop back: a merged pull request closes its task issue and the next scan releases the tasks that were waiting.*
 
 ```
 GitHub (issue, comment, review)
@@ -37,6 +39,10 @@ OpenShift Route ──► EventListener (Tekton Triggers)
 | `pr-comment-agent` | a pull request review or review comment | Reads the whole PR conversation, pushes the requested change to the PR branch (or answers a question) and replies on the PR. |
 | `requirements-agent` | the hourly `requirements-scan` CronJob, for open issues labeled `requirements` | Compares the requirements with the code and creates the task issues in dependency order, at most 3 open at a time (section 6.9). Each task issue then runs through `issue-agent`. |
 
+The `agent` parameter of every pipeline chooses the coding agent: `opencode` (the default) or
+`claude-code`; both talk to the same local model. The agent always runs in an OpenShell sandbox with the network policy of its step
+(section 6.10); there is no setting that runs it in the step container.
+
 Every trigger only accepts events from users whose `author_association` is `OWNER`, `MEMBER` or
 `COLLABORATOR`. New issues are also accepted from the GitHub App itself (the task issues that the
 requirements agent creates), and are skipped when labeled `manual` or `requirements`. Comment and review
@@ -52,6 +58,7 @@ stranger on a public repository does nothing.
 | **vLLM** | High-throughput inference with continuous batching, so parallel agents share one GPU deployment. It serves an OpenAI-compatible API, supports tool calling and tensor parallelism, and runs open models in the cluster. |
 | **Open model (Qwen)** | Code and issue text never leave the cluster, there is no per-token cost, and you can swap the model by changing one config entry. |
 | **OpenCode** | Open-source coding agent that works with any OpenAI-compatible endpoint, so it does not tie the factory to a single model vendor. Permissions are declared in a config file. |
+| **Agent Sandbox and OpenShell** | Optional. Agent Sandbox is the Kubernetes API (`Sandbox`) for isolated, singleton workloads. OpenShell uses it to start one sandbox pod per agent run, with a declarative policy for the network, the file system and the process. Without the policy the agent could reach any host from its pod; with it, only the model, the package repositories and (for the plan step) the comment endpoints of one repository. The deny rules in the agent config only match command prefixes, the sandbox policy is enforced on the connection. |
 | **GitHub App** | Short-lived installation tokens instead of personal access tokens, with fine-grained permissions and its own bot identity. |
 | **OCI artifact for skills** | Skills and subagents are versioned and pulled from the same registry as images, with no extra infrastructure. |
 
@@ -92,7 +99,7 @@ drawings, not the official logos.
 ├── agents/                              the agent: images and shared configuration
 │   ├── Dockerfile.opencode              reference Dockerfile of the agent image (the pipelines pull it from Quay)
 │   ├── Dockerfile                       same tooling with Claude Code (optional, not used by the pipelines)
-│   ├── configmap-agent-config.yaml      OpenCode config (model, permissions), the GitHub App token script and the requirements helpers
+│   ├── configmap-agent-config.yaml      OpenCode and Claude Code settings (model, permissions), run-agent.sh, OpenShell policies, the GitHub App token script and the requirements helpers
 │   └── skills/                          skills delivered as a ConfigMap (requirements-breakdown), built with `oc apply -k agents/skills`
 ├── tekton/                              pipelines and everything that triggers them
 │   ├── pipeline-*.yaml                  the three Tekton pipelines
@@ -102,12 +109,15 @@ drawings, not the official logos.
 │   ├── task-*.yaml                      shared tasks: fetch-skills, verify-build, report-failure, create-issues
 │   ├── pipeline-requirements-agent.yaml, cronjob-requirements-scan.yaml, role/rolebinding/serviceaccount-requirements-scheduler.yaml
 │   │                                    the requirements agent and the CronJob that starts it (section 6.9)
+│   ├── cronjob-agent-retry.yaml, role/rolebinding/serviceaccount-agent-retry.yaml
+│   │                                    the CronJob that retries failed agent runs (section 6.9.1)
 │   ├── resourcequota-agents.yaml        optional cap on parallel runs
 │   ├── route-new-issue.yaml             public HTTPS endpoint for the GitHub webhook
 │   └── serviceaccount-*.yaml, rolebinding-*.yaml   service account and RBAC for the EventListener
 ├── secrets/                             secret skeletons with placeholders only (never commit real values)
 │   └── secret-github-app.yaml, secret-github-webhook-secret.yaml, secret-hf-token.yaml, ...
 ├── ai/                                  the model: cache volume, Deployment and Service for qwen38-flash and qwen3-coder
+├── install/README.md                    plan and run log for building a test cluster (ROSA, GPU node, operators, OpenShell)
 └── docs/
     ├── diagrams/                        SVG diagrams of the three event flows
     └── images/                          screenshots used in this README
@@ -141,8 +151,14 @@ Install from OperatorHub, in this order:
 3. **Red Hat OpenShift Pipelines** (Tekton Pipelines and Tekton Triggers). It provides the
    `github` and `cel` cluster interceptors and the `pipeline` service account.
 
+The pipelines always run the agent in an OpenShell sandbox (section 6.10), so also install, after the three above:
+
+4. **Agent Sandbox operator**. It provides the `Sandbox` API that OpenShell uses to start the sandbox pods.
+5. The **OpenShell gateway**, with Helm (section 6.10).
+6. 
+
 ![Installed operators in the OpenShift console](docs/images/operators-installed.png)
-*Installed Operators: Node Feature Discovery, NVIDIA GPU Operator and Red Hat OpenShift Pipelines.*
+*Installed Operators: Node Feature Discovery, NVIDIA GPU Operator, Red Hat OpenShift Pipelines and Red Hat build of Agent Sandbox (the Deployment Validation Operator comes with ROSA).*
 
 Verify:
 
@@ -222,6 +238,9 @@ installation tokens, so no personal access token is needed.
   `gh pr merge --auto`. Auto-merge only waits for something if branch protection requires
   reviews or checks, so configure branch protection on the default branch. Without it a pull
   request is merged right away.
+- Enable **Automatically delete head branches**, so the branch of every agent pull request is removed once it is
+  merged. The pipelines cannot do it themselves: with `gh pr merge --auto` the merge happens later on GitHub's
+  side, where `--delete-branch` has no effect. (`gh api -X PATCH repos/<owner>/<repo> -F delete_branch_on_merge=true`)
 
 ![Branch protection and auto-merge settings](docs/images/github-branch-protection.png)
 *Repository settings: Allow auto-merge enabled and a branch protection rule requiring a review and status checks.*
@@ -585,9 +604,13 @@ release the GPUs.
 
 ### 6.1 Agent configuration (ConfigMap)
 
-`agents/configmap-agent-config.yaml` is shared by all pipelines and mounted at `/config`. It has
-three files: the script that mints GitHub App installation tokens and two OpenCode configs. The
-model, its endpoint and the **permissions** of the agent are defined here.
+`agents/configmap-agent-config.yaml` is shared by all pipelines and mounted at `/config`. It holds the
+script that mints GitHub App installation tokens, three OpenCode configs (`opencode.json`,
+`opencode-plan.json`, `opencode-requirements.json`) and three Claude Code settings files
+(`claude-settings*.json`, the same model and permissions), `run-agent.sh` that starts the agent chosen by the
+`agent` parameter, three OpenShell policies (`policy-*.yaml`, section 6.10) and the requirements helpers.
+The model, its endpoint and the **permissions** of the agent are defined here. The listing below shows the
+OpenCode part, shortened.
 
 ```yaml
 apiVersion: v1
@@ -672,6 +695,11 @@ data:
 oc apply -f agents/configmap-agent-config.yaml
 ```
 
+The steps that run the agent call `bash /config/run-agent.sh <default|plan|requirements> "<prompt>"`
+instead of `opencode run`. The profile picks the settings (`opencode.json`, `opencode-plan.json` or
+`opencode-requirements.json`, or the Claude Code equivalent), `AGENT` picks `opencode` or `claude-code`
+(and the image `quay.io/pminkows/<agent>:latest` of the sandbox). It always starts a sandbox, it never runs the agent in the step container.
+
 ### 6.2 Listener service account and RBAC
 
 The EventListener runs under its own service account, bound to the cluster role that Tekton
@@ -739,7 +767,8 @@ pipeline are shared `Task` resources (`tekton/task-*.yaml`), referenced with `ta
 The pipelines keep only what differs: the event parameters and the `prepare`, `plan`, `agent` and
 `publish` logic. Two optional parameters control `verify`: `verify-command` (default:
 `mvn -B -ntp verify` when there is a `pom.xml`, `skip` disables it) and `max-fix-attempts`
-(default `3`). Two workspaces are volumes that every `PipelineRun` creates for itself: `skills`
+(default `3`). One more parameter chooses the agent (`agent`, section 6.1); it always runs in an OpenShell sandbox
+(section 6.10). Two workspaces are volumes that every `PipelineRun` creates for itself: `skills`
 (the unpacked skills) and `work` (the clone, the plan and the summary, shared by all tasks after
 `fetch-skills`).
 
@@ -1257,8 +1286,9 @@ failing them. The waiting time counts against the timeout.
   pull requests from forks are rejected. The App's own login is part of the `new-issue` filter: change it
   if your App has another name.
 - Issue and comment text is untrusted input that reaches the model. The agent runs with a broad
-  `bash` permission inside its pod, so keep the pods free of cluster credentials, and consider a
-  `NetworkPolicy` that limits egress to the model, GitHub and your Maven repositories.
+  `bash` permission inside its pod, so keep the pods free of cluster credentials. The deny rules in the
+  agent config only match command prefixes (`bash -c "git push"` goes around `git push*`); the network
+  policy of an OpenShell sandbox (section 6.10) is enforced on the connection and cannot be bypassed that way.
 
 ### 6.9 Requirements agent (issues with the `requirements` label)
 
@@ -1306,6 +1336,80 @@ oc apply -f tekton/task-create-issues.yaml -f tekton/pipeline-requirements-agent
 oc apply -f tekton/serviceaccount-requirements-scheduler.yaml -f tekton/role-requirements-scheduler.yaml -f tekton/rolebinding-requirements-scheduler.yaml
 oc apply -f tekton/cronjob-requirements-scan.yaml   # set REPOS first (default: the showcase repository)
 ```
+
+### 6.9.1 Retrying failed runs
+
+The `agent-retry` CronJob (every 10 minutes, no AI) retries failed `issue-agent`, `issue-comment-agent` and
+`pr-comment-agent` runs. The runs of one event form a chain: the original run (fixed name from the trigger) and its
+retries `<name>-r1` and `<name>-r2`, which carry the labels `agents/retry-of` and `agents/retry-attempt`.
+
+- Only the **last** run of a chain is retried, and only when it failed (reason `Failed`). Two failed runs in a chain
+  give one new retry, not two.
+- Nothing is started while a run of the chain is still running, so a retry in progress is never retried, and nothing
+  once any run of the chain succeeded: the failed ones before it need no retry.
+- At most `MAX_RETRIES` (2) retries per event, so three runs in total. A cancelled or timed out run is not retried.
+- Failures older than `RETRY_WINDOW_HOURS` (6) are ignored, so a fresh install does not replay the history.
+- The retry is a copy of the `spec` of the failed run (same parameters, fresh workspaces) with a fixed name: an
+  overlapping scan gets HTTP 409 instead of starting a second run. Retries go through the same `ResourceQuota` as any run.
+- A run that failed after `git push` leaves its branch behind; the retry creates the same branch name and its push is
+  rejected. Delete the branch to let a retry through.
+
+```bash
+oc apply -f tekton/serviceaccount-agent-retry.yaml -f tekton/role-agent-retry.yaml -f tekton/rolebinding-agent-retry.yaml
+oc apply -f tekton/cronjob-agent-retry.yaml
+```
+
+### 6.10 Agent in an OpenShell sandbox
+
+The `plan`, `agent` and `analyze` steps (and the fix attempts of `verify`) do not
+run the agent in their own container. `run-agent.sh` starts an [OpenShell](https://docs.nvidia.com/openshell)
+sandbox from `quay.io/pminkows/<agent>:latest` with the policy of the step, uploads the repository and the
+other inputs, runs the agent there, downloads the repository and `out/` back and deletes the sandbox. The
+step container only holds the OpenShell CLI. The sandbox pod is created by the OpenShell gateway through the
+Agent Sandbox operator, runs as a non-root UID from the namespace range, with every capability dropped and the
+default seccomp profile.
+
+**Install once** (the details and the things learned while testing are in `install/README.md`, phase 6):
+
+```bash
+# 1. the Agent Sandbox operator from OperatorHub (section 1.2)
+
+# 2. the gateway; the two null values let the restricted-v2 SCC assign the UID of the gateway pod
+oc create ns openshell
+helm install openshell oci://quay.io/ai-openshell/charts/openshell --version 0.1.11 --namespace openshell \
+  --set podSecurityContext.fsGroup=null --set securityContext.runAsUser=null
+oc -n openshell rollout status statefulset/openshell
+
+# 3. the pipelines reach the gateway with the client certificate of the chart: copy it to the agents namespace
+oc -n openshell get secret openshell-client-tls -o json \
+  | jq '{apiVersion,kind,type,metadata:{name:"openshell-client-tls",namespace:"agents"},data}' | oc apply -f -
+
+oc apply -f agents/configmap-agent-config.yaml
+```
+
+**Policies.** Everything that is not listed is denied, including DNS: the sandbox resolves only the hosts of the policy.
+
+| Profile (file) | Used by | Reachable |
+|---|---|---|
+| `default` (`policy-default.yaml`) | `agent` step, fix attempts of `verify` | the model (`qwen38-flash.ai.svc.cluster.local:8000`), Maven Central, the npm registry (read only) |
+| `plan` (`policy-plan.yaml`) | `plan` steps | the model and `api.github.com`, limited to `POST /graphql` (what `gh issue comment` and `gh pr comment` use) and the repository of the run (`REPO_FULL_NAME`) |
+| `requirements` (`policy-requirements.yaml`) | `analyze` step | the model only |
+
+Three details that are easy to get wrong. The model rule needs `allowed_ips: [172.30.0.0/16]` (the service
+network of the cluster), otherwise the in-cluster name does not resolve in the sandbox. Maven Central is allowed
+with `tls: skip`, because the JVM does not trust the CA that the sandbox proxy uses to inspect TLS (Node and `curl`
+do, so the npm registry has method rules: reads only). Binaries are listed by their real path (`readlink -f`).
+To open another host, add an `endpoints` entry with its binaries to the policy in the ConfigMap, for example
+for a private Maven repository; `openshell policy lint` checks a policy file offline.
+
+**Try it:** every run uses the sandbox. The log of the agent step starts with `=== OpenShell sandbox ... ===`. While a sandbox exists, `openshell sandbox list`
+and `openshell logs <name> --source sandbox` (with the CLI and a port-forward to `svc/openshell`) show it and the
+allowed and denied connections.
+
+What this does not do yet: the `plan` step still gets the GitHub token as a file in the sandbox (the policy limits what
+it can reach with it; a provider would hide the value from the agent), and the client certificate is transport security
+only, so any pod that can read the secret can use the gateway (OIDC would fix that). The agent never runs in the step container; the
+sandbox path was first run end to end against a stub in place of the model, then with the real model (plan step of a showcase issue).
 
 ## 7. Connect GitHub to the cluster
 
@@ -1367,6 +1471,9 @@ usually means a wrong secret.
 | The EventListener pod crash-loops with `cannot list resource "clusterinterceptors"` | Apply `tekton/clusterrolebinding-issue-agent-listener.yaml` (section 6.2). |
 | A rerun fails with `pvc ... not found` | You deleted a `PipelineRun` and redelivered the webhook at once. The volume names depend on the run name, so the new run picked up volumes that were then garbage-collected. Delete the run, wait until `oc get pvc -n agents` no longer lists its volumes, then redeliver. |
 | `requirements-agent` fails with "The agent did not write a JSON array" | The model ran out of output or time before writing `issues.json`. Check `oc logs <pod> -c step-analyze -n agents` and the generation speed in the vLLM log; the skill asks for a first draft early (section 6.9). |
+| The agent step fails with `No active gateway` or a TLS error | The secret `openshell-client-tls` must exist in `agents` (section 6.10) and the gateway pod must be running: `oc -n openshell get pods`. |
+| The agent in the sandbox cannot reach the model or a package repository | `policy_denied` in `openshell logs <sandbox> --source sandbox`: add the host and the binary to the policy in `agent-config`; for the model, check `allowed_ips`. |
+| Maven fails in the sandbox with `PKIX path building failed` | The endpoint must be `tls: skip` (the JVM does not trust the inspection CA of the sandbox proxy). |
 | A webhook redelivery does nothing | The `PipelineRun` of that event already exists (`oc get pipelinerun -n agents`). Delete it to run the event again. |
 
 ## 10. Known limitations
@@ -1382,6 +1489,8 @@ usually means a wrong secret.
   `context` limit in the agent ConfigMap. Long issue threads or large repositories still reduce quality.
 - Comments on pull requests that start with `@ai` are not handled by `issue-comment-agent`
   (the trigger skips pull requests). Pull requests are handled by the review triggers.
+- The OpenShell sandbox (section 6.10) needs the Agent Sandbox operator and a CNI that enforces `NetworkPolicy`. A sandbox has its own volume, so the repository is uploaded and downloaded
+  around the agent run, which adds time for large repositories. The agent always runs in the sandbox; there is no switch to turn it off.
 
 ## 11. Possible next steps
 
@@ -1411,6 +1520,7 @@ Ideas for features and architecture changes, none of them implemented yet.
   tells whether the factory actually helps.
 - **Many repositories.** Per-repository settings (base branch, verify command, model) in one place,
   instead of assuming a single repository and a single stack.
-- **Hardening.** `NetworkPolicy` limiting egress to the model, GitHub and the Maven repositories,
-  `automountServiceAccountToken: false` for the agent pods, image digests instead of `:latest`,
+- **Hardening.** OIDC for the OpenShell gateway instead of the shared client certificate, the GitHub token as an
+  OpenShell provider so that the plan step's agent never sees it, a `NetworkPolicy` limiting egress of the
+  pipeline pods (the sandbox already limits the agent's), `automountServiceAccountToken: false` for the agent pods, image digests instead of `:latest`,
   a signed skills artifact, and secrets from External Secrets or Vault instead of `oc apply`.
