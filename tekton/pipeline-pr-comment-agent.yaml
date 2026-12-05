@@ -322,13 +322,14 @@ spec:
               #!/usr/bin/env bash
               set -euo pipefail
 
-              # The repo is cloned by the prepare step: a workingDir of /workspace/repo would be created as root by Tekton and could not be cloned into
-              cd /workspace/repo
-
+              # prepare leaves /workspace/skip without cloning when the pull request is not open: check it before the cd
               if [ -f /workspace/skip ]; then
                 echo "Nothing to do"
                 exit 0
               fi
+
+              # The repo is cloned by the prepare step: a workingDir of /workspace/repo would be created as root by Tekton and could not be cloned into
+              cd /workspace/repo
 
               GH_TOKEN="$(cat /workspace/gh-token)"
               export GH_TOKEN
@@ -398,13 +399,14 @@ spec:
               #!/usr/bin/env bash
               set -euo pipefail
 
-              # The repo is cloned by the prepare step: a workingDir of /workspace/repo would be created as root by Tekton and could not be cloned into
-              cd /workspace/repo
-
+              # prepare leaves /workspace/skip without cloning when the pull request is not open: check it before the cd
               if [ -f /workspace/skip ]; then
                 echo "Nothing to do"
                 exit 0
               fi
+
+              # The repo is cloned by the prepare step: a workingDir of /workspace/repo would be created as root by Tekton and could not be cloned into
+              cd /workspace/repo
 
               BRANCH="$(cat /workspace/branch)"
               PROMPT="You are working on the pull request below, on its head branch '${BRANCH}' (base branch '${BASE_BRANCH}'), following the repository's AGENTS.md.
@@ -520,13 +522,14 @@ spec:
               #!/usr/bin/env bash
               set -euo pipefail
 
-              # The repo is cloned by the prepare step: a workingDir of /workspace/repo would be created as root by Tekton and could not be cloned into
-              cd /workspace/repo
-
+              # prepare leaves /workspace/skip without cloning when the pull request is not open: check it before the cd
               if [ -f /workspace/skip ]; then
                 echo "Nothing to do"
                 exit 0
               fi
+
+              # The repo is cloned by the prepare step: a workingDir of /workspace/repo would be created as root by Tekton and could not be cloned into
+              cd /workspace/repo
 
               BRANCH="$(cat /workspace/branch)"
 

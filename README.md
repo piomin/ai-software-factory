@@ -238,6 +238,9 @@ installation tokens, so no personal access token is needed.
   `gh pr merge --auto`. Auto-merge only waits for something if branch protection requires
   reviews or checks, so configure branch protection on the default branch. Without it a pull
   request is merged right away.
+- Enable **Automatically delete head branches**, so the branch of every agent pull request is removed once it is
+  merged. The pipelines cannot do it themselves: with `gh pr merge --auto` the merge happens later on GitHub's
+  side, where `--delete-branch` has no effect. (`gh api -X PATCH repos/<owner>/<repo> -F delete_branch_on_merge=true`)
 
 ![Branch protection and auto-merge settings](docs/images/github-branch-protection.png)
 *Repository settings: Allow auto-merge enabled and a branch protection rule requiring a review and status checks.*
