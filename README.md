@@ -1312,15 +1312,16 @@ CronJob requirements-scan (every hour, no AI)
 
 - **State** is a comment of the bot on the requirements issue: the plan (task text and dependencies) in a hidden marker
   together with a hash of the requirements text. Task issues carry the label `req-<number>` and a marker
-  `<!-- requirements:<number>:<task id> -->`. The **checklist** is in the description of the requirements issue, between
-  `<!-- requirements-tasks:start -->` and `<!-- requirements-tasks:end -->`, so GitHub shows the progress (`x of y tasks`)
-  on the issue and in the issue list: `- [x] title (#99)` for a closed task, `- [ ] title (#129)` for an open one and
-  `- [ ] title (waiting for #129, #131)` for a task that is not created yet (the open task issues it waits for, also through
-  other tasks that are not created; `waiting for a free slot` when its dependencies are done and `max-open` is reached).
-  The checklist is not part of the requirements text: it is cut out before the hash is computed and before the agent
-  reads the issue, so updating it never starts a new analysis. The marker also holds `synced`, the number of closed tasks
-  when the checklist was written: when it differs from the real number, the next scan starts a `release` run (no agent)
-  only to refresh the checklist, so closing a task is visible within the hour.
+  `<!-- requirements:<number>:<task id> -->`. The **task table** is in the description of the requirements issue, between
+  `<!-- requirements-tasks:start -->` and `<!-- requirements-tasks:end -->`, under the heading `Tasks: x of y done`: one row
+  per task with a link (`#n`) and the status `done`, `in progress` or `waiting for #n, #m` (the open task issues it waits
+  for, also through other tasks that are not created; `waiting for a free slot` when its dependencies are done and
+  `max-open` is reached). The table is not part of the requirements text: it is cut out before the hash is computed and
+  before the agent reads the issue, so updating it never starts a new analysis. Every created task is also linked as a
+  **sub-issue** of the requirements issue, so GitHub shows its progress bar (done of created tasks) on the issue and in the
+  issue list. The state marker holds `synced`, the number of closed tasks when the table was written: when it differs from
+  the real number, the next scan starts a `release` run (no agent) only to refresh the table, so closing a task is visible
+  within the hour.
 - **Order.** The agent writes tasks with `depends_on`. `create-issues` only creates a task when every dependency is
   closed (so the agent starts from a `master` that contains the result), and never more than `max-open` (default 3) task
   issues open at a time. Task issues are not labeled `manual`, so `new-issue` starts an agent for each of them.
