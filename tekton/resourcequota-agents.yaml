@@ -1,5 +1,5 @@
 # Optional: caps the number of agent runs that work at the same time. Each PipelineRun has one active pod at a time,
-# and the EventListener is one more pod, so 4 pods mean at most 3 parallel runs. Tekton does not fail a run when the
+# and the EventListener is one more pod, so 8 pods mean at most 7 parallel runs. Tekton does not fail a run when the
 # quota is exhausted: the TaskRun waits and starts when a pod is free (the waiting time counts against its timeout).
 apiVersion: v1
 kind: ResourceQuota
@@ -8,4 +8,4 @@ metadata:
   namespace: agents
 spec:
   hard:
-    pods: "4"
+    pods: "8"
