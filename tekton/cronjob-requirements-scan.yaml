@@ -1,7 +1,7 @@
 # Every hour: looks at the open issues labeled `requirements` and starts a requirements-agent PipelineRun for each one
 # that needs work. No AI here, only the decision. The PipelineRun name is derived from the state of the issue, so the same
 # state never starts a second run while one is running or succeeded. A run that failed, timed out or was cancelled is deleted
-# and started again by the next scan.
+# and started again by the next scan, up to MAX_RESTARTS times.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -50,6 +50,9 @@ spec:
                 # Repositories to watch, space separated (owner/name)
                 - name: REPOS
                   value: piomin/ai-software-factory-showcase
+                # How many times a failed run is started again before the scan gives up on it
+                - name: MAX_RESTARTS
+                  value: "3"
                 # Open task issues allowed at a time per requirements issue
                 - name: MAX_OPEN
                   value: "3"
@@ -70,7 +73,7 @@ spec:
                   name="requirements-${n}-${mode}-${key}"
                   jq -n --arg name "$name" --arg repo "$repo" --arg base "$base" --arg n "$n" --arg mode "$mode" --arg max "$MAX_OPEN" '{
                     apiVersion: "tekton.dev/v1", kind: "PipelineRun",
-                    metadata: {name: $name, namespace: "agents"},
+                    metadata: {name: $name, namespace: "agents", annotations: {"requirements-scan/retries": "0"}},
                     spec: {
                       pipelineRef: {name: "requirements-agent"},
                       params: [
@@ -95,12 +98,20 @@ spec:
                   code="$(post_run)"
                   if [ "$code" = "409" ]; then
                     # Same state, same name: a running or succeeded run stays. A run that ended without success (failed, timed
-                    # out, cancelled) is deleted and started again, so one failure does not block the issue.
-                    local ended
-                    ended="$(curl -s --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" "$api/$name" \
-                      | jq -r '.status.conditions[0].status // ""')"
+                    # out, cancelled) is deleted and started again, at most MAX_RESTARTS times (counted in an annotation that
+                    # the new run inherits). After that it stays as it is until the state changes or someone deletes it.
+                    local existing ended restarts
+                    existing="$(curl -s --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" "$api/$name")"
+                    ended="$(jq -r '.status.conditions[0].status // ""' <<<"$existing")"
+                    restarts="$(jq -r '.metadata.annotations["requirements-scan/retries"] // "0"' <<<"$existing")"
                     if [ "$ended" = "False" ]; then
-                      echo "previous run $name did not succeed, deleting it and starting again"
+                      if [ "$restarts" -ge "$MAX_RESTARTS" ]; then
+                        echo "run $name failed and was already restarted ${restarts} times, giving up (delete it to try again)"
+                        return 0
+                      fi
+                      echo "previous run $name did not succeed, deleting it and starting again (restart $((restarts + 1))/${MAX_RESTARTS})"
+                      jq --arg r "$((restarts + 1))" '.metadata.annotations["requirements-scan/retries"] = $r' /tmp/pipelinerun.json > /tmp/pipelinerun.retry.json
+                      mv /tmp/pipelinerun.retry.json /tmp/pipelinerun.json
                       curl -s -o /dev/null --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" -X DELETE "$api/$name"
                       sleep 3
                       code="$(post_run)"
