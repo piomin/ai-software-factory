@@ -1312,7 +1312,11 @@ CronJob requirements-scan (every hour, no AI)
 
 - **State** is a comment of the bot on the requirements issue: a table with the status of every task, plus the plan
   (task text and dependencies) in a hidden marker together with a hash of the requirements text. Task issues carry the
-  label `req-<number>` and a marker `<!-- requirements:<number>:<task id> -->`.
+  label `req-<number>` and a marker `<!-- requirements:<number>:<task id> -->`. A task that is not created yet shows
+  what it waits for: `waiting for #149` (open task issues it depends on), `waiting for \`task-id\`` (a dependency that
+  is not created either) or `waiting for a free slot` (dependencies done, `max-open` reached). The marker also holds
+  `synced`, the number of closed tasks when the table was written: when it differs from the real number, the next scan
+  starts a `release` run (no agent) only to refresh the table, so closing a task is visible within the hour.
 - **Order.** The agent writes tasks with `depends_on`. `create-issues` only creates a task when every dependency is
   closed (so the agent starts from a `master` that contains the result), and never more than `max-open` (default 3) task
   issues open at a time. Task issues are not labeled `manual`, so `new-issue` starts an agent for each of them.

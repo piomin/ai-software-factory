@@ -143,6 +143,9 @@ spec:
                     mode=analyze
                   elif [ "$ready" -gt 0 ] && [ "$open_children" -lt "$MAX_OPEN" ]; then
                     mode=release
+                  elif [ "$(jq '.synced // -1' <<<"$state")" -ne "$closed_count" ]; then
+                    # A task was closed since the table in the comment was written: a release run (no agent) refreshes it
+                    mode=release
                   elif [ "$pending" -eq 0 ] && [ "$open_children" -eq 0 ] && [ "$(jq '.reviewed // -1' <<<"$state")" -ne "$closed_count" ]; then
                     mode=review
                   else

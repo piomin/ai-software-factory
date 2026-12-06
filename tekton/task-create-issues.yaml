@@ -114,9 +114,19 @@ spec:
         # Plan and status table in one comment of the bot; the state itself is a gzip+base64 comment marker
         write_state() {
           local encoded rows
-          encoded="$(jq -nc --arg hash "$hash" --argjson reviewed "$reviewed" --argjson plan "$plan" '{hash: $hash, reviewed: $reviewed, plan: $plan}' | gzip -9 | base64 | tr -d '\n')"
+          # synced: how many tasks were closed when the table was written; the scan refreshes the table when that number changes
+          local synced
+          synced="$(jq '[.[] | select(.state == "CLOSED")] | length' <<<"$children")"
+          encoded="$(jq -nc --arg hash "$hash" --argjson reviewed "$reviewed" --argjson synced "$synced" --argjson plan "$plan" '{hash: $hash, reviewed: $reviewed, synced: $synced, plan: $plan}' | gzip -9 | base64 | tr -d '\n')"
+          # A task that is not created yet says what it waits for: the open task issues it depends on (#n) or, when that task
+          # is not created either, its id; with every dependency done it waits for a free slot (max-open)
           rows="$(jq -r --argjson c "$children" '.[] | . as $t | ($c | map(select(.id == $t.id)) | first) as $m
-            | "| \($t.title | gsub("\\|"; "/")) | \(if $m then "#\($m.number)" else "-" end) | \(if $m == null then "waiting for dependencies" elif $m.state == "CLOSED" then "done" else "in progress" end) |"' <<<"$plan")"
+            | (if $m == null then
+                 ([$t.depends_on[] | . as $d | ($c | map(select(.id == $d)) | first) as $dm
+                   | if $dm == null then "`\($d)`" elif $dm.state == "CLOSED" then empty else "#\($dm.number)" end] | join(", ")) as $w
+                 | if $w == "" then "waiting for a free slot" else "waiting for \($w)" end
+               elif $m.state == "CLOSED" then "done" else "in progress" end) as $status
+            | "| \($t.title | gsub("\\|"; "/")) | \(if $m then "#\($m.number)" else "-" end) | \($status) |"' <<<"$plan")"
           printf '### Task breakdown\n\n| Task | Issue | Status |\n|---|---|---|\n%s\n\n<!-- requirements-state:%s -->\n' "$rows" "$encoded" > /tmp/state.md
           if [ "$(wc -c < /tmp/state.md)" -gt 60000 ]; then echo "The state comment would exceed the GitHub comment limit"; exit 1; fi
           if [ "$comment_id" = null ]; then
