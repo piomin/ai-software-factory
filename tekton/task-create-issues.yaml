@@ -111,29 +111,39 @@ spec:
 
         plan="$(jq -nc --argjson o "$old_plan" --argjson n "$new" '$o + $n')"
 
-        # Plan and status table in one comment of the bot; the state itself is a gzip+base64 comment marker
+        # The state is a gzip+base64 marker in a comment of the bot. The task checklist (done, in progress, waiting) is written
+        # into the description of the requirements issue between markers, so GitHub shows the progress (x of y tasks) on the issue.
         write_state() {
-          local encoded rows
-          # synced: how many tasks were closed when the table was written; the scan refreshes the table when that number changes
-          local synced
+          local encoded rows body synced
+          # synced: how many tasks were closed when the checklist was written; the scan refreshes it when that number changes
           synced="$(jq '[.[] | select(.state == "CLOSED")] | length' <<<"$children")"
           encoded="$(jq -nc --arg hash "$hash" --argjson reviewed "$reviewed" --argjson synced "$synced" --argjson plan "$plan" '{hash: $hash, reviewed: $reviewed, synced: $synced, plan: $plan}' | gzip -9 | base64 | tr -d '\n')"
-          # A task that is not created yet says what it waits for: the open task issues it depends on (#n) or, when that task
-          # is not created either, its id; with every dependency done it waits for a free slot (max-open)
-          rows="$(jq -r --argjson c "$children" '.[] | . as $t | ($c | map(select(.id == $t.id)) | first) as $m
-            | (if $m == null then
-                 ([$t.depends_on[] | . as $d | ($c | map(select(.id == $d)) | first) as $dm
-                   | if $dm == null then "`\($d)`" elif $dm.state == "CLOSED" then empty else "#\($dm.number)" end] | join(", ")) as $w
-                 | if $w == "" then "waiting for a free slot" else "waiting for \($w)" end
-               elif $m.state == "CLOSED" then "done" else "in progress" end) as $status
-            | "| \($t.title | gsub("\\|"; "/")) | \(if $m then "#\($m.number)" else "-" end) | \($status) |"' <<<"$plan")"
-          printf '### Task breakdown\n\n| Task | Issue | Status |\n|---|---|---|\n%s\n\n<!-- requirements-state:%s -->\n' "$rows" "$encoded" > /tmp/state.md
+          printf 'The task checklist and progress are in the description of this issue.\n\n<!-- requirements-state:%s -->\n' "$encoded" > /tmp/state.md
           if [ "$(wc -c < /tmp/state.md)" -gt 60000 ]; then echo "The state comment would exceed the GitHub comment limit"; exit 1; fi
           if [ "$comment_id" = null ]; then
             comment_id="$(gh api "repos/${REPO_FULL_NAME}/issues/${ISSUE_NUMBER}/comments" -F body=@/tmp/state.md --jq .id)"
           else
             gh api -X PATCH "repos/${REPO_FULL_NAME}/issues/comments/${comment_id}" -F body=@/tmp/state.md > /dev/null
           fi
+
+          # A created task is a link to its issue (#n). A task that is not created yet says which open task issues it waits for,
+          # also through tasks that are not created either; with every dependency done it waits for a free slot (max-open)
+          rows="$(jq -r --argjson c "$children" '
+            . as $plan
+            | def dm($d): ($c | map(select(.id == $d)) | first);
+              def blk($d): dm($d) as $m
+                | if $m == null then (($plan | map(select(.id == $d)) | first | .depends_on // []) | map(blk(.)) | add // [])
+                  elif $m.state == "CLOSED" then [] else [$m.number] end;
+              .[] | . as $t | dm($t.id) as $m
+            | ($t.title | gsub("\\|"; "/")) as $title
+            | if $m == null then
+                ([$t.depends_on[] | blk(.)[]] | unique | map("#\(.)") | join(", ")) as $w
+                | "- [ ] \($title) (\(if $w == "" then "waiting for a free slot" else "waiting for \($w)" end))"
+              else "- [\(if $m.state == "CLOSED" then "x" else " " end)] \($title) (#\($m.number))" end' <<<"$plan")"
+          body="$(gh issue view "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --json body --jq '.body // ""')"
+          body="$(req_strip_tasks "$body")"
+          printf '%s\n\n<!-- requirements-tasks:start -->\n### Tasks\n\n%s\n<!-- requirements-tasks:end -->\n' "$body" "$rows" > /tmp/body.md
+          gh issue edit "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body-file /tmp/body.md > /dev/null
         }
 
         # State first: when creating the issues fails halfway, the next scan runs `release` and finishes the job
