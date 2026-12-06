@@ -921,10 +921,12 @@ The other two pipelines differ in what they read and where they write:
   changed, and always replies on the issue.
 - `tekton/pipeline-pr-comment-agent.yaml`: `prepare` checks that the PR is open and not from a
   fork, collects the description, comments, reviews and inline comments, and clones the PR branch.
-  `publish` pushes to that branch and replies on the pull request. Only the first review (with a
+  `publish` pushes to that branch (also commits the agent made itself, such as a merge of the base branch: `prepare`
+  records the starting commit in `/workspace/base-sha`) and replies on the pull request. Only the first review (with a
   body) of a given user on a given commit is handled: `prepare` looks at the earlier reviews of
   that user on the same `commit_id`, and when there is one it replies that the review was skipped
-  and ends the run. After a new commit on the PR the user can review again. Inline review comments
+  and ends the run (an earlier review followed by a failure comment of the bot does not count, it was not handled).
+  After a new commit on the PR the user can review again. Inline review comments
   (`pr-review-comment`) are not limited.
 
 ```bash
