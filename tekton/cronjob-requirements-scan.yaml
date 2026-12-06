@@ -1,6 +1,7 @@
 # Every hour: looks at the open issues labeled `requirements` and starts a requirements-agent PipelineRun for each one
 # that needs work. No AI here, only the decision. The PipelineRun name is derived from the state of the issue, so the same
-# state never starts a second run (a failed run is not retried until it is deleted or the state changes).
+# state never starts a second run while one is running or succeeded. A run that failed, timed out or was cancelled is deleted
+# and started again by the next scan.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -84,10 +85,27 @@ spec:
                       workspaces: [{name: "work", volumeClaimTemplate: {spec: {accessModes: ["ReadWriteOnce"], resources: {requests: {storage: "5Gi"}}}}}]
                     }}' > /tmp/pipelinerun.json
                   # The agent image has no kubectl or oc: call the API with the service account token
-                  local sa=/var/run/secrets/kubernetes.io/serviceaccount code
-                  code="$(curl -s -o /tmp/response.json -w '%{http_code}' --cacert "$sa/ca.crt" \
-                    -H "Authorization: Bearer $(cat "$sa/token")" -H 'Content-Type: application/json' \
-                    -X POST "https://kubernetes.default.svc/apis/tekton.dev/v1/namespaces/agents/pipelineruns" --data-binary @/tmp/pipelinerun.json)"
+                  local sa=/var/run/secrets/kubernetes.io/serviceaccount code api
+                  api="https://kubernetes.default.svc/apis/tekton.dev/v1/namespaces/agents/pipelineruns"
+                  post_run() {
+                    curl -s -o /tmp/response.json -w '%{http_code}' --cacert "$sa/ca.crt" \
+                      -H "Authorization: Bearer $(cat "$sa/token")" -H 'Content-Type: application/json' \
+                      -X POST "$api" --data-binary @/tmp/pipelinerun.json
+                  }
+                  code="$(post_run)"
+                  if [ "$code" = "409" ]; then
+                    # Same state, same name: a running or succeeded run stays. A run that ended without success (failed, timed
+                    # out, cancelled) is deleted and started again, so one failure does not block the issue.
+                    local ended
+                    ended="$(curl -s --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" "$api/$name" \
+                      | jq -r '.status.conditions[0].status // ""')"
+                    if [ "$ended" = "False" ]; then
+                      echo "previous run $name did not succeed, deleting it and starting again"
+                      curl -s -o /dev/null --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" -X DELETE "$api/$name"
+                      sleep 3
+                      code="$(post_run)"
+                    fi
+                  fi
                   case "$code" in
                     201) echo "started: $name" ;;
                     409) echo "already started: $name" ;;

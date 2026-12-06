@@ -1315,8 +1315,8 @@ CronJob requirements-scan (every hour, no AI)
   closed (so the agent starts from a `master` that contains the result), and never more than `max-open` (default 3) task
   issues open at a time. Task issues are not labeled `manual`, so `new-issue` starts an agent for each of them.
 - **No repeated analysis.** The PipelineRun name is derived from the state (mode, hash, task counts), so the same state
-  never starts a second run. A failed run is therefore not retried by itself: delete the PipelineRun, or edit the
-  requirements issue. The agent only plans what is missing: tasks already created are passed to it and are not repeated.
+  never starts a second run while one is running or succeeded. A run that failed, timed out or was cancelled is deleted
+  and started again by the next hourly scan, so one failure does not block the issue. The agent only plans what is missing: tasks already created are passed to it and are not repeated.
 - **Skill.** `agents/skills/requirements/SKILL.md` is mounted from the ConfigMap `requirements-skill` and copied to
   `~/.config/opencode/skills` by the `prepare` step. The agent runs with `opencode-requirements.json` (no `gh`) and
   has no GitHub credentials; only `create-issues` holds the App key and validates `issues.json` (schema, unique ids,
