@@ -220,6 +220,13 @@ spec:
                 value: $(params.pr-number)
               - name: PR_TITLE
                 value: $(params.pr-title)
+              - name: EVENT_TYPE
+                value: $(params.event-type)
+              - name: COMMENT_AUTHOR
+                value: $(params.comment-author)
+              # pr-comment-agent-r<review id> for a review event, see the pr-comment trigger template
+              - name: PIPELINERUN_NAME
+                value: $(context.pipelineRun.name)
               - name: AGENT
                 value: $(params.agent)
               - name: HOME
@@ -255,6 +262,23 @@ spec:
                   --body "Pull requests from forks are not supported by the agent; no changes were made."
                 touch /workspace/skip
                 exit 0
+              fi
+
+              # One review per user until the PR changes: when the same user already submitted a review with a body on the same
+              # commit, this one is skipped. A push moves the PR to a new commit, so the next review is handled again.
+              if [ "$EVENT_TYPE" = "pull_request_review" ]; then
+                REVIEW_ID="${PIPELINERUN_NAME##*-r}"
+                REVIEW_COMMIT="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews/${REVIEW_ID}" --jq .commit_id)"
+                EARLIER="$(gh api --paginate "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews" \
+                  | jq -s --arg who "$COMMENT_AUTHOR" --arg sha "$REVIEW_COMMIT" --argjson id "$REVIEW_ID" \
+                    'add // [] | map(select(.user.login == $who and .commit_id == $sha and .id < $id and (.body // "") != "")) | length')"
+                if [ "$EARLIER" -gt 0 ]; then
+                  echo "Review ${REVIEW_ID} by ${COMMENT_AUTHOR} is not the first one on commit ${REVIEW_COMMIT}; skipping"
+                  gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
+                    --body "@${COMMENT_AUTHOR} already submitted a review on this commit, so the agent handles only the first one. A review submitted after the next commit on this pull request is handled again."
+                  touch /workspace/skip
+                  exit 0
+                fi
               fi
 
               # Whole PR conversation: description, conversation comments, reviews and inline review comments
