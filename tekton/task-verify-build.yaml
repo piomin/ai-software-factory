@@ -77,7 +77,10 @@ spec:
         rm -f "$OUT/verify-note.md" "$OUT/verify-failed"
 
         if [ -f /workspace/skip ]; then echo "Nothing to do"; exit 0; fi
-        if [ -z "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
+        # base-sha (written by pr-comment-agent) is the commit the agent started from: commits the agent made itself count as changes
+        committed=false
+        if [ -f /workspace/base-sha ] && [ "$(git rev-parse HEAD)" != "$(cat /workspace/base-sha)" ]; then committed=true; fi
+        if [ -z "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ] && [ "$committed" = false ]; then
           echo "No changes, nothing to verify"; exit 0
         fi
 

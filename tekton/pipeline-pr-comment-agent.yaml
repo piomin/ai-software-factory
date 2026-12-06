@@ -220,6 +220,13 @@ spec:
                 value: $(params.pr-number)
               - name: PR_TITLE
                 value: $(params.pr-title)
+              - name: EVENT_TYPE
+                value: $(params.event-type)
+              - name: COMMENT_AUTHOR
+                value: $(params.comment-author)
+              # pr-comment-agent-r<review id> for a review event, see the pr-comment trigger template
+              - name: PIPELINERUN_NAME
+                value: $(context.pipelineRun.name)
               - name: AGENT
                 value: $(params.agent)
               - name: HOME
@@ -257,6 +264,27 @@ spec:
                 exit 0
               fi
 
+              # One review per user until the PR changes: when the same user already submitted a review with a body on the same
+              # commit, this one is skipped. A push moves the PR to a new commit, so the next review is handled again.
+              # An earlier review whose run failed (the bot posted the failure comment after it) does not count: it was not handled.
+              if [ "$EVENT_TYPE" = "pull_request_review" ]; then
+                REVIEW_ID="${PIPELINERUN_NAME##*-r}"
+                REVIEW_COMMIT="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews/${REVIEW_ID}" --jq .commit_id)"
+                FAILED_AT="$(gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" \
+                  | jq -s -c 'add // [] | map(select(.user.type == "Bot" and (.body | contains("The agent run failed"))) | .created_at)')"
+                EARLIER="$(gh api --paginate "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}/reviews" \
+                  | jq -s --arg who "$COMMENT_AUTHOR" --arg sha "$REVIEW_COMMIT" --argjson id "$REVIEW_ID" --argjson failed "$FAILED_AT" \
+                    'add // [] | map(select(.user.login == $who and .commit_id == $sha and .id < $id and (.body // "") != ""
+                      and (.submitted_at as $t | any($failed[]; . > $t) | not))) | length')"
+                if [ "$EARLIER" -gt 0 ]; then
+                  echo "Review ${REVIEW_ID} by ${COMMENT_AUTHOR} is not the first one on commit ${REVIEW_COMMIT}; skipping"
+                  gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" \
+                    --body "@${COMMENT_AUTHOR} already submitted a review on this commit, so the agent handles only the first one. A review submitted after the next commit on this pull request is handled again."
+                  touch /workspace/skip
+                  exit 0
+                fi
+              fi
+
               # Whole PR conversation: description, conversation comments, reviews and inline review comments
               {
                 gh api --paginate "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/comments" | jq -s 'add // [] | map({at: .created_at, who: .user.login, kind: "comment", text: .body})'
@@ -276,6 +304,8 @@ spec:
               echo "=== Cloning repository, branch ${BRANCH} ==="
               git clone --branch "$BRANCH" -- "$REPO_URL" /workspace/repo
               echo "$BRANCH" > /workspace/branch
+              # Commit the agent starts from: anything after it (committed by the agent itself, e.g. a merge) must be pushed too
+              git -C /workspace/repo rev-parse HEAD > /workspace/base-sha
               # Short-lived token (1h) handed to the plan step; the GitHub App key stays in this step
               ( umask 077; printf '%s' "$GH_TOKEN" > /workspace/gh-token )
 
@@ -546,6 +576,9 @@ spec:
               if [ -n "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
                 git add -A -- . ':(exclude)**/target/**'
                 git commit -m "fix: address comment on pull request #${PR_NUMBER}" -m "Refs #${PR_NUMBER}"
+              fi
+              # Also covers commits the agent made itself (git merge, git commit): the working tree is clean then, HEAD is not
+              if [ "$(git rev-parse HEAD)" != "$(cat /workspace/base-sha)" ]; then
                 git push origin "$BRANCH"
               fi
 

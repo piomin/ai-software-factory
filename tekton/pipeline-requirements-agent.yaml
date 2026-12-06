@@ -138,7 +138,7 @@ spec:
               body="$(jq -r '.body // ""' <<<"$issue")"
               # The hash goes into the state comment, so a later edit of the issue starts a new analysis
               req_hash "$title" "$body" > /workspace/out/hash
-              printf '# Requirements issue #%s: %s\n\n%s\n' "$ISSUE_NUMBER" "$title" "$body" > /workspace/issue.txt
+              printf '# Requirements issue #%s: %s\n\n%s\n' "$ISSUE_NUMBER" "$title" "$(req_strip_tasks "$body")" > /workspace/issue.txt
 
               # Tasks planned or created so far, with their status
               state="$(req_state "$ISSUE_NUMBER")"

@@ -10,3 +10,5 @@ rules:
       - pipelineruns
     verbs:
       - create
+      - get
+      - delete
