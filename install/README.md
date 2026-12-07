@@ -6,6 +6,10 @@ before use (the commands are the intended shape) and update this file when reali
 
 The factory itself is described in the top-level `README.md`. This file covers only the cluster and its operators.
 
+**Every install, reinstall or rebuild of the factory follows this file, and it starts with the Intake section below**: check the access to
+OpenShift, ask the user for the secrets and the choices, and get a confirmation. Do not run a command that creates or changes anything
+before that, and do not start Phase 0 or any later phase on assumptions.
+
 ## What the user asked for
 
 - A ROSA cluster on an AWS account the user hands over. **First check the preconditions** and say what has to be done manually.
@@ -27,11 +31,102 @@ The factory itself is described in the top-level `README.md`. This file covers o
 3. Confirm with the user that the AWS account in `aws sts get-caller-identity` is the intended one before creating anything.
 4. Use `! <command>` (the user types it in the prompt) for interactive logins such as `rosa login --use-auth-code` or `aws configure sso`.
 5. Log decisions and results in the *Run log* at the end of this file. Offer to scale the GPU pool to 0 at the end of every session.
+6. **Do the Intake first** (next section). The answers decide which phases run; a missing secret found in the middle of an install costs a half-built cluster.
+7. Secrets: prefer a file path (for the `.pem`) or a variable the user exported over a value pasted in the chat, use a value only inside the command that
+   needs it (`oc create secret ... --from-file`, an environment variable), never write it to a file in this repository, and never print it back. Check that a
+   secret exists with `oc get secret`, not with `-o yaml`.
+
+## Intake: check access, ask, confirm
+
+Do this before Phase 0. Steps 1 and 3 are read-only; step 2 is a conversation; nothing is created or changed until step 4 is confirmed.
+
+### Step 1: is there a cluster, and is it ready? (read-only)
+
+First settle **whether a cluster exists and can be used, or whether you have to create it**. Never assume either. If `oc` does not tell you (no context, an
+unknown server), ask at once: *"Do you have a cluster for the factory, or should I create one on AWS (ROSA)?"* Then run the checks below on the cluster in question.
+
+| Check | Command | If it fails or shows something |
+|---|---|---|
+| Logged in | `oc whoami; oc whoami --show-server` | not logged in: ask for the API URL and let the user log in (`! oc login <url> ...`, or the web login command from the console). No cluster at all: the ROSA path, Phase 0 |
+| Admin rights | `oc auth can-i '*' '*' --all-namespaces` | must say `yes` (operators, ClusterRoleBinding, the OpenShell gateway); otherwise ask for a cluster-admin login |
+| Version | `oc version` | OpenShift 4.19 or later is needed for OpenShell (Phase 6) |
+| Operators | `oc get csv -A \| grep -E 'nfd\|gpu-operator\|pipelines\|agent-sandbox'` | shows which of Phase 4 and Phase 6 are already done |
+| GPU | `oc get nodes -l feature.node.kubernetes.io/pci-10de.present=true`; `oc get nodes -o json \| jq '.items[].status.allocatable["nvidia.com/gpu"]'` | no GPU node: the models in `ai/` cannot start. Stop and ask: add a GPU pool (Phase 3, ROSA only) or install without the model for now |
+| Storage | `oc get sc` | a default class is needed (the manifests use `gp3-csi`) |
+| Something already installed | `oc get ns ai agents; oc get pipelines,eventlisteners -n agents; oc get secret github-app github-webhook-secret openshell-client-tls -n agents; oc get secret hf-token -n ai` | anything found: list it for the user and ask before it is overwritten |
+
+State the result as one of three verdicts and tell the user which one it is:
+
+| Verdict | When | What happens next |
+|---|---|---|
+| **Ready** | logged in as cluster-admin, 4.19 or later, a default storage class; operators and a GPU node present, or the missing ones can be installed by a phase | use it; only the phases for what is missing run (table at the end of this section) |
+| **Reachable, not ready** | it answers but something blocks the install: no admin rights, too old, no GPU node, operators that cannot be added | list exactly what is missing and ask: fix it here (a ROSA cluster can get a GPU pool, Phase 3; other clusters only with their own means), or use another cluster, or install without the model for now |
+| **No cluster, or no access** | nothing to log in to, or the user says there is none | ask whether the user will provide one (login) or you **create a ROSA cluster**. For the second: run the read-only checks of **Phase 0** (tools, AWS identity, Red Hat login, quota, permissions, leftovers) and of **Phase 1** (regions, quota, AZs, Spot placement scores) **now**, show the tables and let the user choose before the questions of step 2 are finished |
+
+### Step 2: ask the user
+
+Ask everything in one go, so the answers can be checked together. Use `AskUserQuestion` for the choices and plain questions for the values.
+
+| # | Question | Answers and what follows |
+|---|---|---|
+| 1 | **Which cluster?** | settled in step 1; ask here only what is still open. Existing: nothing more. **New ROSA cluster:** the AWS access (SSO login or keys, as env variables or a profile), the cluster name, public or private (default public), the OpenShift version (default: the newest the GPU Operator supports), **the region** (from the Phase 1 table, the user decides) and an explicit yes to the cost: ROSA and the GPU node bill hourly |
+| 2 | **GitHub: do you already have a GitHub App?** | **Yes:** App ID, Installation ID and the path to the private key (`.pem`). **No:** a GitHub token, and the app is created for you (see below) |
+| 3 | **Which repository (owner/name) should the factory work on?** | needed in both cases: the app is installed on it, `REPOS` of the requirements scan points to it, and the repository settings of README section 2.3 are applied to it. Ask whether it has an `AGENTS.md` |
+| 4 | **Hugging Face token** (read access) | **always needed**: the model weights are downloaded with it (Phase 4b). If the model is gated, the account of the token must have accepted its licence |
+| 5 | **Which coding agent?** | `opencode` (default) or `claude-code`. Only for `claude-code`: an `ANTHROPIC_API_KEY` and a `GH_TOKEN` for the secret `claude-github-secrets` |
+| 6 | **Images:** the public ones from `quay.io/pminkows` or your own copies? | own private copies: a Quay user and token for an image pull secret (README section 3) |
+| 7 | **Which model?** | `qwen38-flash` (default) or `qwen3-coder`; each needs both GPUs, so only one runs at a time |
+
+Not asked, derived by the agent: the **webhook secret** (generated with `openssl rand -hex 32` and set in the app; for an app created from a manifest, the one GitHub returns), the **Route host** and the webhook URL,
+the **installation ID** and the app slug when the app is created here, and the bot user id for the commit identity (README section 2.4).
+If the user wants the webhook secret of an existing app to stay as it is, ask for it instead.
+
+**When the user has no app and gives a GitHub token.** A token alone cannot create a GitHub App: GitHub requires the user to confirm it in the browser (the
+*app manifest flow*). Say so, then do the rest:
+
+1. The token needs to read and administer the target repository (classic `repo`, or a fine-grained token with Administration, Contents, Pull requests and Issues
+   read/write on it). Check with `gh api repos/<owner>/<repo> --jq .permissions`.
+2. Write the manifest (name that is free on GitHub, `default_permissions`: contents, pull_requests and issues `write`, metadata `read`; `default_events`: `issues`,
+   `issue_comment`, `pull_request_review`, `pull_request_review_comment`, plus `pull_request` when `tekton/pipeline-pr-conflict-agent.yaml` exists; a placeholder
+   hook URL; a `redirect_url` on `localhost`) and a small local HTML form that posts it to `https://github.com/settings/apps/new`. Keep both outside the repository.
+3. **The user** opens the form and clicks *Create GitHub App*. GitHub redirects to `localhost` with a `code`; a one-shot local listener takes it.
+   `POST /app-manifests/<code>/conversions` returns the app ID, the slug and the private key. Save the key to a file the user names, outside the repository, mode `600`.
+4. **The user** opens `https://github.com/apps/<slug>/installations/new` and installs the app on the repository from question 3. Read the installation ID with the app JWT
+   (`GET /app/installations`).
+5. After the Route exists (README section 6.5) set the real webhook URL and secret: `gh api -X PATCH /app/hook/config` with the app JWT.
+6. With the token apply the repository settings of README section 2.3 (auto-merge, delete head branches, branch protection) after the user has seen what changes.
+
+### Step 3: verify what was given (read-only)
+
+| What | How | Must show |
+|---|---|---|
+| GitHub App | sign a JWT with the key (the `openssl` steps of `gh-app-token.sh` in `agents/configmap-agent-config.yaml`), `GET /app` | the slug; permissions contents, pull_requests and issues `write`; the events from question 2's list |
+| Installation | mint an installation token the same way, `GET /installation/repositories` | the repository of question 3 is in the list |
+| GitHub token | `gh api user`; `gh api repos/<owner>/<repo> --jq .permissions` | `admin: true` or at least `push`, and administration if the settings are to be changed |
+| Hugging Face | `curl -s -H "Authorization: Bearer $HF_TOKEN" https://huggingface.co/api/whoami-v2`, then `curl -sI -H "Authorization: Bearer $HF_TOKEN" https://huggingface.co/RedHatAI/Qwen3.8-Flash-Next-NVFP4/resolve/main/config.json` | a user name, then `200` or `302` (`401` or `403`: wrong token or a licence not accepted) |
+| Registry (private copies) | `oc create secret docker-registry ...` and a test pull in step 4 | a pulled image |
+
+A failed check goes back to the user before anything else happens. Do not "continue and see".
+
+### Step 4: summary and confirmation
+
+Show one table and wait for an explicit yes: the cluster and its server URL, the path (existing or ROSA, with the expected cost), **which phases run and which are
+skipped**, the GitHub App (given or to be created) and the repository, the agent, the images, the model, what already exists and would be changed, and the secrets that will be
+created (`github-app`, `github-webhook-secret` in `agents`, `hf-token` in `ai`, and `claude-github-secrets` or a pull secret only when chosen). Never print a secret value in it.
+Then log the decisions in the *Run log* (ids and names only) and go on.
+
+| Situation | Phases to run |
+|---|---|
+| Existing cluster with GPU, operators and OpenShell | Phase 4b, Phase 5, then the top-level `README.md` sections 2 to 7 |
+| Existing cluster, operators missing | Phase 4 and Phase 6 for what is missing, then as above |
+| Existing cluster without a GPU node | the pipelines and the listener only (README sections 3 to 7); the model waits for a GPU node |
+| No cluster, create a ROSA cluster | Phase 0 to Phase 6, then the top-level `README.md` |
 
 ## Status
 
 Update as you go.
 
+- [ ] Intake: access checked, questions answered, secrets verified, summary confirmed (run it again on every new install)
 - [x] Phase 0: preconditions checked, manual steps done by the user
 - [x] Phase 1: region chosen (eu-central-1, AZs a and b)
 - [x] Phase 2: ROSA HCP cluster created and reachable with `oc` (cluster `factory-east`, us-east-2)
@@ -236,8 +331,8 @@ oc get clusterinterceptors                                               # githu
 oc get sc                                                                # default class (the manifests use gp3-csi)
 ```
 
-Then continue with the top-level `README.md` from section 2 (GitHub App) and 3 (secrets). The **user** supplies the GitHub App, webhook secret and
-Hugging Face token. The model deployments in `ai/` ship with `replicas: 0`; download the weights first (Phase 4b), then scale up only one (each needs both GPUs). For the requirements agent apply the
+Then continue with the top-level `README.md` from section 2 (GitHub App) and 3 (secrets). The GitHub App, the webhook secret and the
+Hugging Face token were collected and verified in the Intake; do not ask for them again. The model deployments in `ai/` ship with `replicas: 0`; download the weights first (Phase 4b), then scale up only one (each needs both GPUs). For the requirements agent apply the
 objects listed in README section 6.9.
 
 ## Capacity: test it directly before building a cluster
