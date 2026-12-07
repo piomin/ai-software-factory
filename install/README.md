@@ -50,8 +50,8 @@ unknown server), ask at once: *"Do you have a cluster for the factory, or should
 | Logged in | `oc whoami; oc whoami --show-server` | not logged in: ask for the API URL and let the user log in (`! oc login <url> ...`, or the web login command from the console). No cluster at all: the ROSA path, Phase 0 |
 | Admin rights | `oc auth can-i '*' '*' --all-namespaces` | must say `yes` (operators, ClusterRoleBinding, the OpenShell gateway); otherwise ask for a cluster-admin login |
 | Version | `oc version` | OpenShift 4.19 or later is needed for OpenShell (Phase 6) |
-| Operators | `oc get csv -A \| grep -E 'nfd\|gpu-operator\|pipelines\|agent-sandbox'` | shows which of Phase 4 and Phase 6 are already done |
-| GPU | `oc get nodes -l feature.node.kubernetes.io/pci-10de.present=true`; `oc get nodes -o json \| jq '.items[].status.allocatable["nvidia.com/gpu"]'` | no GPU node: the models in `ai/` cannot start. Stop and ask: add a GPU pool (Phase 3, ROSA only) or install without the model for now |
+| Operators | `oc get csv -A -o json \| jq -r '.items[].metadata.name' \| sort -u \| grep -E 'nfd\|gpu-operator\|pipelines\|agent-sandbox'` | shows which of Phase 4 and Phase 6 are already done (`sort -u`: global operators are copied into every namespace, `oc get csv -A` alone prints hundreds of rows) |
+| GPU | `oc get nodes -l feature.node.kubernetes.io/pci-10de.present=true`; `oc get nodes -o json \| jq '.items[].status.allocatable["nvidia.com/gpu"]'` | no GPU node: the models in `ai/` cannot start. On ROSA look for a GPU pool first (`rosa list machinepools -c <name>`, pools named `gpu-*`). **A pool exists with 0 replicas:** say so, name the pool, the instance type and the AZ, and ask for a confirmation to scale it up (`rosa edit machinepool -c <name> <pool> --replicas 1`, billed hourly; if the launch fails with `InsufficientInstanceCapacity` go to Phase 3.4). The verdict stays *Ready*. **No pool:** ask whether to add one (Phase 3, ROSA only) or to install without the model for now |
 | Storage | `oc get sc` | a default class is needed (the manifests use `gp3-csi`) |
 | Something already installed | `oc get ns ai agents; oc get pipelines,eventlisteners -n agents; oc get secret github-app github-webhook-secret openshell-client-tls -n agents; oc get secret hf-token -n ai` | anything found: list it for the user and ask before it is overwritten |
 
@@ -111,7 +111,7 @@ A failed check goes back to the user before anything else happens. Do not "conti
 ### Step 4: summary and confirmation
 
 Show one table and wait for an explicit yes: the cluster and its server URL, the path (existing or ROSA, with the expected cost), **which phases run and which are
-skipped**, the GitHub App (given or to be created) and the repository, the agent, the images, the model, what already exists and would be changed, and the secrets that will be
+skipped**, whether a GPU pool has to be **scaled up** (its name, type, AZ and the hourly cost, as a separate yes), the GitHub App (given or to be created) and the repository, the agent, the images, the model, what already exists and would be changed, and the secrets that will be
 created (`github-app`, `github-webhook-secret` in `agents`, `hf-token` in `ai`, and `claude-github-secrets` or a pull secret only when chosen). Never print a secret value in it.
 Then log the decisions in the *Run log* (ids and names only) and go on.
 
