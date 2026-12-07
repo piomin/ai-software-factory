@@ -1,0 +1,17 @@
+# A pull request was opened, reopened or got new commits: only that pull request is checked.
+# extensions.short_sha is set by the overlay of the cel interceptor in the EventListener.
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerBinding
+metadata:
+  name: pr-changed
+  namespace: agents
+spec:
+  params:
+    - name: event-id
+      value: p$(body.pull_request.number)-$(extensions.short_sha)
+    - name: repo-full-name
+      value: $(body.repository.full_name)
+    - name: pr-number
+      value: $(body.pull_request.number)
+    - name: base-branch
+      value: $(body.pull_request.base.ref)

@@ -1,0 +1,30 @@
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: pr-conflict-scan
+  namespace: agents
+spec:
+  description: >-
+    Looks for merge conflicts in one pull request (opened, reopened, pushed to) or in every open pull request of a
+    base branch (a pull request was merged into it) and starts pr-conflict-agent for each one that has them.
+    Needs the service account pr-conflict-scheduler, set by the TriggerTemplate.
+  params:
+    - name: repo-full-name
+      type: string
+    - name: pr-number
+      type: string
+      default: ""
+    - name: base-branch
+      type: string
+      default: ""
+  tasks:
+    - name: check
+      taskRef:
+        name: check-pr-conflicts
+      params:
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: pr-number
+          value: $(params.pr-number)
+        - name: base-branch
+          value: $(params.base-branch)

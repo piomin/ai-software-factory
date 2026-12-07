@@ -1,0 +1,132 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: check-pr-conflicts
+  namespace: agents
+spec:
+  description: >-
+    Checks whether a pull request, or every open pull request of a base branch, has merge conflicts and starts a
+    pr-conflict-agent PipelineRun for each one that has. No AI here, only the decision. The PipelineRun name is built from
+    the PR number and the heads of the base and PR branches, so the same state never starts a second run. Needs a service
+    account that may create PipelineRuns (pr-conflict-scheduler).
+  params:
+    - name: repo-full-name
+      type: string
+    - name: pr-number
+      type: string
+      default: ""
+      description: The pull request to check. Empty means every open pull request that targets base-branch.
+    - name: base-branch
+      type: string
+      default: ""
+      description: Used when pr-number is empty.
+  volumes:
+    - name: config
+      configMap:
+        name: agent-config
+  steps:
+    - name: check
+      image: quay.io/pminkows/opencode:latest
+      volumeMounts:
+        - name: config
+          mountPath: /config
+          readOnly: true
+      env:
+        - name: GITHUB_APP_ID
+          valueFrom:
+            secretKeyRef:
+              name: github-app
+              key: app-id
+        - name: GITHUB_APP_INSTALLATION_ID
+          valueFrom:
+            secretKeyRef:
+              name: github-app
+              key: installation-id
+        - name: GITHUB_APP_PRIVATE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: github-app
+              key: private-key.pem
+        - name: REPO_FULL_NAME
+          value: $(params.repo-full-name)
+        - name: PR_NUMBER
+          value: $(params.pr-number)
+        - name: BASE_BRANCH
+          value: $(params.base-branch)
+        # Pull requests of the app bot are trusted like those of the repository members
+        - name: BOT_LOGIN
+          value: ai-software-factory-agent[bot]
+        - name: HOME
+          value: /tmp
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+
+        GH_TOKEN="$(bash /config/gh-app-token.sh)"
+        export GH_TOKEN
+
+        # The agent image has no kubectl or oc: call the API with the service account token
+        sa=/var/run/secrets/kubernetes.io/serviceaccount
+        api=https://kubernetes.default.svc/apis/tekton.dev/v1/namespaces/agents/pipelineruns
+
+        start_run() {
+          local n="$1" base="$2" head="$3" name code
+          name="pr-conflict-${n}-${base:0:7}-${head:0:7}"
+          jq -n --arg name "$name" --arg repo "$REPO_FULL_NAME" --arg n "$n" '{
+            apiVersion: "tekton.dev/v1", kind: "PipelineRun",
+            metadata: {name: $name, namespace: "agents"},
+            spec: {
+              pipelineRef: {name: "pr-conflict-agent"},
+              params: [
+                {name: "repo-url", value: ("https://github.com/" + $repo + ".git")},
+                {name: "repo-full-name", value: $repo},
+                {name: "pr-number", value: $n}
+              ],
+              taskRunTemplate: {serviceAccountName: "pipeline"},
+              timeouts: {pipeline: "2h15m0s", tasks: "2h0m0s", finally: "15m0s"},
+              workspaces: [{name: "work", volumeClaimTemplate: {spec: {accessModes: ["ReadWriteOnce"], resources: {requests: {storage: "10Gi"}}}}}]
+            }}' > /tmp/pipelinerun.json
+          code="$(curl -s -o /tmp/response.json -w '%{http_code}' --cacert "$sa/ca.crt" \
+            -H "Authorization: Bearer $(cat "$sa/token")" -H 'Content-Type: application/json' \
+            -X POST "$api" --data-binary @/tmp/pipelinerun.json)"
+          case "$code" in
+            201) echo "#${n}: started $name" ;;
+            409) echo "#${n}: already started $name" ;;
+            *) echo "#${n}: could not start $name (HTTP $code): $(jq -r '.message // .' /tmp/response.json)" >&2; return 1 ;;
+          esac
+        }
+
+        check_pr() {
+          local n="$1" pr tries=0
+          # GitHub computes `mergeable` asynchronously: null means not known yet, asking again starts the computation
+          while :; do
+            pr="$(gh api "repos/${REPO_FULL_NAME}/pulls/${n}")"
+            [ "$(jq -r '.mergeable' <<<"$pr")" != null ] && break
+            tries=$((tries + 1))
+            if [ "$tries" -ge 12 ]; then echo "#${n}: mergeable is still unknown, skipping"; return 0; fi
+            sleep 10
+          done
+          if [ "$(jq -r .state <<<"$pr")" != open ]; then echo "#${n}: not open"; return 0; fi
+          if [ "$(jq -r '(.head.repo.full_name // "") != .base.repo.full_name' <<<"$pr")" = true ]; then echo "#${n}: from a fork, skipping"; return 0; fi
+          if [ "$(jq -r --arg bot "$BOT_LOGIN" '.user.login == $bot or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))' <<<"$pr")" != true ]; then
+            echo "#${n}: author is not trusted, skipping"; return 0
+          fi
+          if [ "$(jq -r .mergeable <<<"$pr")" = true ]; then echo "#${n}: no conflicts"; return 0; fi
+          echo "#${n}: has merge conflicts"
+          local base_ref base_sha
+          base_ref="$(jq -r .base.ref <<<"$pr")"
+          base_sha="$(gh api "repos/${REPO_FULL_NAME}/branches/${base_ref}" --jq .commit.sha)"
+          start_run "$n" "$base_sha" "$(jq -r .head.sha <<<"$pr")"
+        }
+
+        if [ -n "$PR_NUMBER" ]; then
+          numbers="$PR_NUMBER"
+        else
+          numbers="$(gh api --paginate "repos/${REPO_FULL_NAME}/pulls?state=open&base=${BASE_BRANCH}&per_page=100" --jq '.[].number')"
+        fi
+        echo "Pull requests to check: ${numbers:-none}"
+        failed=0
+        for n in $numbers; do
+          check_pr "$n" || { echo "#${n}: check failed" >&2; failed=1; }
+        done
+        exit "$failed"
