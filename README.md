@@ -117,13 +117,36 @@ drawings, not the official logos.
 ├── secrets/                             secret skeletons with placeholders only (never commit real values)
 │   └── secret-github-app.yaml, secret-github-webhook-secret.yaml, secret-hf-token.yaml, ...
 ├── ai/                                  the model: cache volume, Deployment and Service for qwen38-flash and qwen3-coder
-├── install/README.md                    plan and run log for building a test cluster (ROSA, GPU node, operators, OpenShell)
+├── install/README.md                    plan and run log for building a test cluster (ROSA, GPU node, operators, OpenShell), starts with the Intake
+├── .claude/skills/install-factory/      the `/install-factory` command of Claude Code, which runs install/README.md
+├── CLAUDE.md                            tells Claude Code to follow install/README.md for any install
 └── docs/
     ├── diagrams/                        SVG diagrams of the three event flows
     └── images/                          screenshots used in this README
 ```
 
 Namespaces used: `ai` for models and `agents` for pipelines and triggers.
+
+## Quick install with Claude Code
+
+The repository ships a command for [Claude Code](https://claude.com/claude-code) that installs the whole factory for you:
+
+```bash
+git clone https://github.com/piomin/ai-software-factory.git
+cd ai-software-factory
+claude
+```
+
+Then type `/install-factory` in the Claude Code prompt. Claude follows `install/README.md` and starts with the **Intake**:
+
+1. it checks whether you have a cluster and whether it is ready (`oc`, read-only), or whether it should create a ROSA cluster for you;
+2. it asks for what it needs: the GitHub App (App ID, Installation ID and the private key file, or a GitHub token so that it creates the app with you),
+   the repository, a Hugging Face token for the model weights, the coding agent, the images and the model;
+3. it verifies what you gave it (read-only);
+4. it shows a summary with the phases it will run and the costs, and **waits for your yes**. Nothing is created or changed before that.
+
+Have the `oc` login (or the AWS access for a new ROSA cluster), the GitHub details and the Hugging Face token at hand. The rest of this README is the reference
+for what the command does, step by step.
 
 ## 1. Prerequisites
 
