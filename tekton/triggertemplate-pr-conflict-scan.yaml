@@ -1,0 +1,35 @@
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerTemplate
+metadata:
+  name: pr-conflict-scan
+  namespace: agents
+spec:
+  params:
+    - name: event-id
+    - name: repo-full-name
+    - default: ''
+      name: pr-number
+    - default: ''
+      name: base-branch
+  resourcetemplates:
+    - apiVersion: tekton.dev/v1
+      kind: PipelineRun
+      metadata:
+        # Fixed name: a redelivered webhook cannot start a second scan for the same merge or the same commit of a pull request
+        name: pr-conflict-scan-$(tt.params.event-id)
+      spec:
+        params:
+          - name: repo-full-name
+            value: $(tt.params.repo-full-name)
+          - name: pr-number
+            value: $(tt.params.pr-number)
+          - name: base-branch
+            value: $(tt.params.base-branch)
+        pipelineRef:
+          name: pr-conflict-scan
+        # May create PipelineRuns: the scan starts pr-conflict-agent for every pull request in conflict
+        taskRunTemplate:
+          serviceAccountName: pr-conflict-scheduler
+        timeouts:
+          pipeline: 30m0s
+          tasks: 30m0s

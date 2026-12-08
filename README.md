@@ -109,6 +109,8 @@ drawings, not the official logos.
 │   ├── task-*.yaml                      shared tasks: fetch-skills, verify-build, report-failure, create-issues
 │   ├── pipeline-requirements-agent.yaml, cronjob-requirements-scan.yaml, role/rolebinding/serviceaccount-requirements-scheduler.yaml
 │   │                                    the requirements agent and the CronJob that starts it (section 6.9)
+│   ├── pipeline-pr-conflict-agent.yaml, pipeline-pr-conflict-scan.yaml, task-check-pr-conflicts.yaml, triggerbinding-pr-merged/pr-changed.yaml, triggertemplate-pr-conflict-scan.yaml, role/rolebinding/serviceaccount-pr-conflict-scheduler.yaml
+│   │                                    detection and resolution of merge conflicts in pull requests (section 6.11)
 │   ├── cronjob-agent-retry.yaml, role/rolebinding/serviceaccount-agent-retry.yaml
 │   │                                    the CronJob that retries failed agent runs (section 6.9.1)
 │   ├── resourcequota-agents.yaml        optional cap on parallel runs
@@ -230,7 +232,8 @@ Create a GitHub App (Settings, Developer settings, GitHub Apps) with:
 
 - **Repository permissions**: Contents *read and write*, Pull requests *read and write*,
   Issues *read and write*, Metadata *read-only*.
-- **Subscribe to events**: Issues, Issue comment, Pull request review, Pull request review comment.
+- **Subscribe to events**: Issues, Issue comment, Pull request, Pull request review, Pull request review comment.
+  (Pull request is only used by the merge conflict agent, section 6.11.)
 - **Webhook**: leave it for later (section 7); you need the route host first. Set a webhook secret
   now (you will store it as `github-webhook-secret`).
 
@@ -238,7 +241,7 @@ Create a GitHub App (Settings, Developer settings, GitHub Apps) with:
 *Repository permissions of the GitHub App: Contents, Pull requests and Issues set to read and write.*
 
 ![GitHub App event subscriptions](docs/images/github-app-events.png)
-*Events the app subscribes to: Issues, Issue comment, Pull request review and Pull request review comment.*
+*Events the app subscribes to: Issues, Issue comment, Pull request review and Pull request review comment. Also tick Pull request for the merge conflict agent (section 6.11); the screenshot was taken before that.*
 
 The app acts as its own bot user. The pipelines authenticate as the app by minting short-lived
 installation tokens, so no personal access token is needed.
@@ -1245,7 +1248,7 @@ oc apply -f tekton/eventlistener-new-issue.yaml -f tekton/route-new-issue.yaml
 
 ### 6.6 How events become pipeline runs
 
-The `new-issue` EventListener has four triggers. Each verifies the webhook signature with the
+The `new-issue` EventListener has six triggers (the last two are described in section 6.11). Each verifies the webhook signature with the
 `github-webhook-secret` secret, filters with CEL, and then maps the payload with a binding.
 
 | Trigger | GitHub event | CEL filter (all conditions) | Template, pipeline |
@@ -1378,8 +1381,8 @@ oc apply -f tekton/cronjob-requirements-scan.yaml   # set REPOS first (default: 
 
 ### 6.9.1 Retrying failed runs
 
-The `agent-retry` CronJob (every 10 minutes, no AI) retries failed `issue-agent`, `issue-comment-agent` and
-`pr-comment-agent` runs. The runs of one event form a chain: the original run (fixed name from the trigger) and its
+The `agent-retry` CronJob (every 10 minutes, no AI) retries failed `issue-agent`, `issue-comment-agent`,
+`pr-comment-agent` and `pr-conflict-agent` runs. The runs of one event form a chain: the original run (fixed name from the trigger) and its
 retries `<name>-r1` and `<name>-r2`, which carry the labels `agents/retry-of` and `agents/retry-attempt`.
 
 - Only the **last** run of a chain is retried, and only when it failed (reason `Failed`). Two failed runs in a chain
@@ -1449,6 +1452,55 @@ What this does not do yet: the `plan` step still gets the GitHub token as a file
 it can reach with it; a provider would hide the value from the agent), and the client certificate is transport security
 only, so any pod that can read the secret can use the gateway (OIDC would fix that). The agent never runs in the step container; the
 sandbox path was first run end to end against a stub in place of the model, then with the real model (plan step of a showcase issue).
+
+### 6.11 Merge conflicts in pull requests
+
+A pull request can get merge conflicts at any time: it is opened already behind its base branch, or another pull
+request is merged into the base branch later. GitHub sends no event for "this pull request is in conflict now", so the
+factory looks for it on the events that can cause one. There is no polling.
+
+| Trigger | GitHub event | CEL filter | What it checks |
+|---|---|---|---|
+| `pr-changed` | `pull_request` | action `opened`, `reopened` or `synchronize`, PR open, **not from a fork**, author OWNER, MEMBER or COLLABORATOR (or the GitHub App bot) | only that pull request |
+| `pr-merged` | `pull_request` | action `closed`, `merged` is true, base is the default branch | **all open** pull requests that target that branch |
+
+`synchronize` fires for every push to the PR branch, also those of the agent itself, so the check runs after
+`issue-agent`, `issue-comment-agent` and `pr-comment-agent` without changing them. Both triggers use the template
+`pr-conflict-scan` and start the pipeline of the same name, which has one task, `check-pr-conflicts` (no AI):
+
+1. reads `GET /pulls/{n}`; `mergeable` is computed by GitHub asynchronously and is `null` at first, so the task asks again
+   every 10 seconds for up to 2 minutes;
+2. skips pull requests that are closed, come from a fork or have an untrusted author;
+3. starts a `pr-conflict-agent` PipelineRun for every pull request with `mergeable == false`. Its name is
+   `pr-conflict-<pr>-<base sha7>-<head sha7>`, so the same state never starts a second run (HTTP 409 is "already started").
+
+The scan creates PipelineRuns through the Kubernetes API, so the template runs it with the service account
+`pr-conflict-scheduler` (Role: `create` and `get` on `pipelineruns`).
+
+`pr-conflict-agent` (`prepare`, `agent`, `verify`, `publish`, `finally: report-failure`) resolves one pull request:
+
+- `prepare` asks the pull request again (open, not a fork, still in conflict), clones the head branch and runs
+  `git merge --no-commit --no-ff origin/<base>`. The conflicted files are listed in `/workspace/out/conflicted-files.txt`.
+- `agent` resolves the conflict markers through OpenShell like the other agents. It must keep the intent of both sides and
+  must not guess: a file it cannot combine with confidence keeps its markers and is explained in the summary. It writes a table
+  (file, resolution, why) to `.agent-summary.md`. It cannot commit, push or abort the merge.
+- `verify` is the shared `verify-build` task, run on the merge result.
+- `publish` pushes **only** when no conflict marker is left and the build is green: it commits the merge (two parents, no
+  force-push), pushes the branch and posts the table on the pull request. Otherwise it runs `git merge --abort`, pushes
+  nothing and comments with the unresolved files or the build result.
+
+A push by the agent starts a `synchronize` event and so one more check, which finds no conflict and stops. A failed run is
+reported by `report-failure` and retried by `agent-retry` (section 6.9.1). A merge made outside a pull request (a direct push
+to the default branch) sends no `pull_request` event and is not handled.
+
+```bash
+oc apply -f tekton/serviceaccount-pr-conflict-scheduler.yaml -f tekton/role-pr-conflict-scheduler.yaml -f tekton/rolebinding-pr-conflict-scheduler.yaml
+oc apply -f tekton/task-check-pr-conflicts.yaml -f tekton/pipeline-pr-conflict-scan.yaml -f tekton/pipeline-pr-conflict-agent.yaml
+oc apply -f tekton/triggerbinding-pr-merged.yaml -f tekton/triggerbinding-pr-changed.yaml -f tekton/triggertemplate-pr-conflict-scan.yaml
+oc apply -f tekton/eventlistener-new-issue.yaml -f tekton/cronjob-agent-retry.yaml
+```
+
+The GitHub App must be subscribed to the **Pull request** event (section 2.1), otherwise neither trigger receives anything.
 
 ## 7. Connect GitHub to the cluster
 

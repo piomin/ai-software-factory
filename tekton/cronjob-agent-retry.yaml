@@ -1,4 +1,4 @@
-# Every 10 minutes: starts a retry of a failed issue-agent, issue-comment-agent or pr-comment-agent run. No AI here, only the decision.
+# Every 10 minutes: starts a retry of a failed issue-agent, issue-comment-agent, pr-comment-agent or pr-conflict-agent run. No AI here, only the decision.
 # The runs of one event form a chain: the original run (fixed name from the trigger) and its retries <name>-r1, <name>-r2
 # (label agents/retry-of). Only the last run of a chain is retried, never while one of the chain is still running, never
 # once one of the chain succeeded, and at most MAX_RETRIES times. Cancelled and timed out runs are not retried, nor are
@@ -43,7 +43,7 @@ spec:
                 api=https://kubernetes.default.svc/apis/tekton.dev/v1/namespaces/agents/pipelineruns
                 call() { curl -s --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" "$@"; }
 
-                call --get --data-urlencode 'labelSelector=tekton.dev/pipeline in (issue-agent,issue-comment-agent,pr-comment-agent)' \
+                call --get --data-urlencode 'labelSelector=tekton.dev/pipeline in (issue-agent,issue-comment-agent,pr-comment-agent,pr-conflict-agent)' \
                   "$api" > /tmp/runs.json
                 jq -e '.items' /tmp/runs.json > /dev/null || { echo "could not list the PipelineRuns: $(cat /tmp/runs.json)" >&2; exit 1; }
 
@@ -55,7 +55,7 @@ spec:
                     elif $c.reason == "Failed" then "failed"
                     else "other" end;
                 [.items[]
-                  | select(.spec.pipelineRef.name | IN("issue-agent", "issue-comment-agent", "pr-comment-agent"))
+                  | select(.spec.pipelineRef.name | IN("issue-agent", "issue-comment-agent", "pr-comment-agent", "pr-conflict-agent"))
                   | {run: ., state: state, root: (.metadata.labels["agents/retry-of"] // .metadata.name),
                      attempt: ((.metadata.labels["agents/retry-attempt"] // "0") | tonumber)}]
                 | group_by(.root)[]
