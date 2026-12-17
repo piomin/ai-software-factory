@@ -1,0 +1,395 @@
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: pr-conflict-agent
+  namespace: agents
+spec:
+  description: >-
+    Resolves the merge conflicts of one pull request: merges the base branch into the head branch, lets the agent resolve the
+    conflicted files, verifies the build and pushes the merge commit. Started by pr-conflict-scan (check-pr-conflicts).
+  params:
+    - name: repo-url
+      type: string
+    - name: repo-full-name
+      type: string
+    - name: pr-number
+      type: string
+    # Build and test command run after the agent step. Empty: `mvn -B -ntp verify` when there is a pom.xml, otherwise nothing. `skip` disables it.
+    - name: verify-command
+      type: string
+      default: ""
+    - name: max-fix-attempts
+      type: string
+      default: "3"
+    # Which coding agent resolves the conflicts: opencode or claude-code (the quay.io/pminkows/<agent>:latest image of the same name)
+    - name: agent
+      type: string
+      default: opencode
+  workspaces:
+    - name: work
+  tasks:
+    - name: resolve-conflicts
+      workspaces:
+        - name: work
+          workspace: work
+      params:
+        - name: repo-url
+          value: $(params.repo-url)
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: pr-number
+          value: $(params.pr-number)
+        - name: agent
+          value: $(params.agent)
+      taskSpec:
+        params:
+          - name: agent
+            type: string
+          - name: repo-url
+            type: string
+          - name: repo-full-name
+            type: string
+          - name: pr-number
+            type: string
+        workspaces:
+          - name: work
+            mountPath: /workspace
+        volumes:
+          - name: config
+            configMap:
+              name: agent-config
+          - name: openshell-tls
+            secret:
+              secretName: openshell-client-tls
+              optional: true
+        steps:
+          # Checks that the pull request is still open and still in conflict, clones its head branch and starts the merge of the
+          # base branch. The conflicted files stay in the working tree for the agent. Holds the GitHub App key, the agent step does not.
+          - name: prepare
+            image: quay.io/pminkows/opencode:latest
+            workingDir: /workspace
+            env:
+              - name: GITHUB_APP_ID
+                valueFrom:
+                  secretKeyRef:
+                    name: github-app
+                    key: app-id
+              - name: GITHUB_APP_INSTALLATION_ID
+                valueFrom:
+                  secretKeyRef:
+                    name: github-app
+                    key: installation-id
+              - name: GITHUB_APP_PRIVATE_KEY
+                valueFrom:
+                  secretKeyRef:
+                    name: github-app
+                    key: private-key.pem
+              - name: REPO_URL
+                value: $(params.repo-url)
+              - name: REPO_FULL_NAME
+                value: $(params.repo-full-name)
+              - name: PR_NUMBER
+                value: $(params.pr-number)
+              - name: HOME
+                value: /workspace/home
+              - name: GIT_AUTHOR_NAME
+                value: ai-software-factory-agent[bot]
+              - name: GIT_AUTHOR_EMAIL
+                value: 5642464+ai-software-factory-agent[bot]@users.noreply.github.com
+              - name: GIT_COMMITTER_NAME
+                value: ai-software-factory-agent[bot]
+              - name: GIT_COMMITTER_EMAIL
+                value: 5642464+ai-software-factory-agent[bot]@users.noreply.github.com
+            volumeMounts:
+              - name: config
+                mountPath: /config
+                readOnly: true
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+
+              mkdir -p "$HOME" /workspace/out
+              GH_TOKEN="$(bash /config/gh-app-token.sh)"
+              export GH_TOKEN
+              gh auth setup-git
+
+              # The run may start long after the event: ask the pull request itself. `mergeable` is null while GitHub computes it.
+              # /workspace/skip tells the following steps there is nothing to do.
+              for _ in $(seq 1 12); do
+                PR="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}")"
+                [ "$(printf '%s' "$PR" | jq -r .mergeable)" != null ] && break
+                sleep 10
+              done
+              PR_STATE="$(printf '%s' "$PR" | jq -r .state)"
+              BRANCH="$(printf '%s' "$PR" | jq -r .head.ref)"
+              BASE="$(printf '%s' "$PR" | jq -r .base.ref)"
+              FORK="$(printf '%s' "$PR" | jq -r '(.head.repo.full_name // "") != .base.repo.full_name')"
+              MERGEABLE="$(printf '%s' "$PR" | jq -r .mergeable)"
+              echo "PR #${PR_NUMBER} state=${PR_STATE} branch=${BRANCH} base=${BASE} fork=${FORK} mergeable=${MERGEABLE}"
+              if [ "$PR_STATE" != open ] || [ "$FORK" = true ]; then
+                echo "Pull request is not open or comes from a fork; nothing to do"
+                touch /workspace/skip
+                exit 0
+              fi
+              if [ "$MERGEABLE" != false ]; then
+                echo "Pull request has no merge conflicts (mergeable=${MERGEABLE}); nothing to do"
+                touch /workspace/skip
+                exit 0
+              fi
+
+              echo "=== Cloning repository, branch ${BRANCH} ==="
+              git clone --branch "$BRANCH" -- "$REPO_URL" /workspace/repo
+              cd /workspace/repo
+              echo "$BRANCH" > /workspace/branch
+              echo "$BASE" > /workspace/base
+              # Commit the branch starts from: anything after it (the merge commit) must be pushed
+              git rev-parse HEAD > /workspace/base-sha
+
+              echo "=== Merging origin/${BASE} ==="
+              git fetch origin "$BASE"
+              if git merge --no-commit --no-ff "origin/${BASE}" 2>&1 | tee /workspace/out/merge.log; then
+                echo "The merge has no conflicts here; the agent step has nothing to resolve"
+                : > /workspace/out/conflicted-files.txt
+              else
+                git diff --name-only --diff-filter=U > /workspace/out/conflicted-files.txt
+                if [ ! -s /workspace/out/conflicted-files.txt ]; then
+                  echo "The merge failed without conflicted files:" >&2
+                  cat /workspace/out/merge.log >&2
+                  exit 1
+                fi
+                echo "Conflicted files:"
+                cat /workspace/out/conflicted-files.txt
+              fi
+
+          # The agent resolves the conflict markers. No GitHub credentials in this step; committing, pushing and gh are denied in
+          # opencode.json, so the merge stays uncommitted for the publish step.
+          - name: agent
+            image: quay.io/pminkows/$(params.agent):latest
+            workingDir: /workspace
+            volumeMounts:
+              - name: config
+                mountPath: /config
+                readOnly: true
+              - name: openshell-tls
+                mountPath: /openshell-tls
+                readOnly: true
+            computeResources:
+              requests:
+                memory: 1Gi
+                cpu: 500m
+              limits:
+                memory: 2Gi
+                cpu: "2"
+            env:
+              - name: PR_NUMBER
+                value: $(params.pr-number)
+              - name: HOME
+                value: /workspace/home
+              - name: AGENT
+                value: $(params.agent)
+              - name: OPENSHELL_TLS_DIR
+                value: /openshell-tls
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+
+              # prepare leaves /workspace/skip without cloning when there is nothing to do: check it before the cd
+              if [ -f /workspace/skip ]; then
+                echo "Nothing to do"
+                exit 0
+              fi
+              if [ ! -s /workspace/out/conflicted-files.txt ]; then
+                echo "No conflicted files, nothing for the agent to resolve"
+                exit 0
+              fi
+
+              # The repo is cloned by the prepare step: a workingDir of /workspace/repo would be created as root by Tekton and could not be cloned into
+              cd /workspace/repo
+
+              BRANCH="$(cat /workspace/branch)"
+              BASE="$(cat /workspace/base)"
+              PROMPT="You are working on pull request #${PR_NUMBER}, on its head branch '${BRANCH}', following the repository's AGENTS.md.
+              The base branch '${BASE}' was merged into it with 'git merge --no-commit' and the merge stopped with conflicts. The merge is in progress: do not abort it. These files have conflicts:
+
+              $(cat /workspace/out/conflicted-files.txt)
+
+              Resolve the conflicts:
+              - For every conflicted file, understand both sides before you edit. 'git log -p --merge -- <file>' shows the commits of both branches that touch it; 'git diff' shows the conflict markers. The side marked HEAD is this pull request, the other side is '${BASE}'.
+              - Keep the intent of both sides. Never drop a change of either side just to make the markers disappear. When one side renamed, moved or refactored code that the other side changed, apply the other change to the new structure.
+              - Remove every conflict marker (<<<<<<<, =======, >>>>>>>) from the files. Do not change files that have no conflict, except where the merged code needs a small fix to compile (for example a renamed method that the pull request still calls).
+              - When you cannot tell how to combine two changes (they change the same logic in incompatible ways), do NOT guess: leave the markers of that file as they are and explain why in the summary. A human will decide.
+              - Pipeline context: you run non-interactively with no GitHub credentials; the pipeline commits the merge, pushes it and replies on the pull request, so ignore those sections of AGENTS.md. Do not run git commit, git push or git merge --abort. Use only the available tools (bash, read, edit, write, glob, grep, skill, task); there is no 'step', 'run' or 'todo' tool.
+              - When done, write a short summary to .agent-summary.md in the repository root (the pipeline posts it as the reply and removes it from the commit). Start with a markdown table with one row per conflicted file and the columns: File, Resolution (kept the pull request side, kept '${BASE}' side, combined, or left unresolved), Why. Then add anything a reviewer should look at."
+
+              echo "=== Running ${AGENT} ==="
+              timeout 1h bash /config/run-agent.sh default "$PROMPT" 2>&1 | tee /workspace/opencode.log \
+                || echo "agent exited with $? (timeout or error); continuing"
+
+              # Only sources: never commit build output or the agent summary
+              if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; fi
+
+    - name: verify
+      runAfter:
+        - resolve-conflicts
+      taskRef:
+        name: verify-build
+      workspaces:
+        - name: work
+          workspace: work
+      params:
+        - name: verify-command
+          value: $(params.verify-command)
+        - name: max-fix-attempts
+          value: $(params.max-fix-attempts)
+        - name: agent
+          value: $(params.agent)
+    - name: publish
+      runAfter:
+        - verify
+      workspaces:
+        - name: work
+          workspace: work
+      params:
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: pr-number
+          value: $(params.pr-number)
+      taskSpec:
+        params:
+          - name: repo-full-name
+            type: string
+          - name: pr-number
+            type: string
+        workspaces:
+          - name: work
+            mountPath: /workspace
+        volumes:
+          - name: config
+            configMap:
+              name: agent-config
+        steps:
+          # Commits the merge, pushes it and replies on the pull request. Nothing is pushed when a conflict is left unresolved or the
+          # build stays red: the merge is aborted and the pull request gets a comment. Mints a fresh token: the run may outlast the 1h token lifetime.
+          - name: publish
+            image: quay.io/pminkows/opencode:latest
+            workingDir: /workspace
+            volumeMounts:
+              - name: config
+                mountPath: /config
+                readOnly: true
+            env:
+              - name: GITHUB_APP_ID
+                valueFrom:
+                  secretKeyRef:
+                    name: github-app
+                    key: app-id
+              - name: GITHUB_APP_INSTALLATION_ID
+                valueFrom:
+                  secretKeyRef:
+                    name: github-app
+                    key: installation-id
+              - name: GITHUB_APP_PRIVATE_KEY
+                valueFrom:
+                  secretKeyRef:
+                    name: github-app
+                    key: private-key.pem
+              - name: REPO_FULL_NAME
+                value: $(params.repo-full-name)
+              - name: PR_NUMBER
+                value: $(params.pr-number)
+              - name: HOME
+                value: /workspace/home
+              - name: GIT_AUTHOR_NAME
+                value: ai-software-factory-agent[bot]
+              - name: GIT_AUTHOR_EMAIL
+                value: 5642464+ai-software-factory-agent[bot]@users.noreply.github.com
+              - name: GIT_COMMITTER_NAME
+                value: ai-software-factory-agent[bot]
+              - name: GIT_COMMITTER_EMAIL
+                value: 5642464+ai-software-factory-agent[bot]@users.noreply.github.com
+            script: |
+              #!/usr/bin/env bash
+              set -euo pipefail
+
+              # prepare leaves /workspace/skip without cloning when there is nothing to do: check it before the cd
+              if [ -f /workspace/skip ]; then
+                echo "Nothing to do"
+                exit 0
+              fi
+
+              # The repo is cloned by the prepare step: a workingDir of /workspace/repo would be created as root by Tekton and could not be cloned into
+              cd /workspace/repo
+
+              BRANCH="$(cat /workspace/branch)"
+              BASE="$(cat /workspace/base)"
+
+              # Installation tokens expire after 1h and the agent run can take longer, so mint the token only now
+              GH_TOKEN="$(bash /config/gh-app-token.sh)"
+              export GH_TOKEN
+
+              # A conflicted file that still has markers was left on purpose (or by mistake): not safe to push
+              UNRESOLVED=""
+              while read -r f; do
+                [ -n "$f" ] && [ -f "$f" ] || continue
+                if grep -qIE '^(<<<<<<<|>>>>>>>) ' "$f"; then UNRESOLVED="${UNRESOLVED}- \`${f}\`"$'\n'; fi
+              done < /workspace/out/conflicted-files.txt
+
+              {
+                if [ -s /workspace/out/verify-note.md ]; then cat /workspace/out/verify-note.md; echo; fi
+                cat /workspace/out/summary.md 2>/dev/null || true
+              } > /workspace/out/details.md
+
+              if [ -n "$UNRESOLVED" ] || [ -f /workspace/out/verify-failed ]; then
+                git merge --abort || true
+                {
+                  printf ':warning: **The merge conflicts with `%s` were not resolved automatically.** Nothing was pushed, the branch is unchanged.\n\n' "$BASE"
+                  if [ -n "$UNRESOLVED" ]; then printf 'Files the agent could not resolve with confidence:\n\n%s\n' "$UNRESOLVED"; fi
+                  if [ -f /workspace/out/verify-failed ]; then printf 'The build failed on the merge result, so it was not pushed.\n\n'; fi
+                  cat /workspace/out/details.md
+                } > /workspace/out/reply.md
+                gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/reply.md
+                exit 0
+              fi
+
+              # The merge commit: the merge is still in progress, so the commit gets both parents
+              if git rev-parse -q --verify MERGE_HEAD > /dev/null; then
+                git add -A -- . ':(exclude)**/target/**'
+                git commit -m "Merge branch '${BASE}' into ${BRANCH}" -m "Resolves the merge conflicts with ${BASE} on pull request #${PR_NUMBER}"
+              fi
+              if [ "$(git rev-parse HEAD)" = "$(cat /workspace/base-sha)" ]; then
+                echo "Nothing to push"
+                exit 0
+              fi
+              git push origin "$BRANCH"
+
+              echo "=== Replying on the pull request ==="
+              {
+                printf ':twisted_rightwards_arrows: **Merged `%s` into this branch and resolved the conflicts.**\n\n' "$BASE"
+                cat /workspace/out/details.md
+              } > /workspace/out/reply.md
+              gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/reply.md
+  # Runs after the tasks, also when they failed or timed out: tells the pull request that nothing came out of this run
+  finally:
+    - name: report-failure
+      when:
+        - input: $(tasks.status)
+          operator: in
+          values:
+            - Failed
+      taskRef:
+        name: report-failure
+      params:
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: number
+          value: $(params.pr-number)
+        - name: target
+          value: pr
+        - name: what
+          value: "The merge conflicts were not resolved."
+        - name: retry-hint
+          value: "A new push to this pull request or a merge into its base branch starts another attempt."
+        - name: pipelinerun
+          value: $(context.pipelineRun.name)
+        - name: namespace
+          value: $(context.pipelineRun.namespace)

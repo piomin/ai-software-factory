@@ -113,3 +113,60 @@ spec:
       name: issue-comment
       template:
         ref: issue-comment
+    - bindings:
+        - kind: TriggerBinding
+          ref: pr-merged
+      interceptors:
+        - params:
+            - name: secretRef
+              value:
+                secretKey: secret
+                secretName: github-webhook-secret
+            - name: eventTypes
+              value:
+                - pull_request
+          ref:
+            kind: ClusterInterceptor
+            name: github
+        - params:
+            - name: filter
+              value: body.action == 'closed' && body.pull_request.merged == true
+                && body.pull_request.base.ref == body.repository.default_branch
+          ref:
+            kind: ClusterInterceptor
+            name: cel
+      name: pr-merged
+      template:
+        ref: pr-conflict-scan
+    - bindings:
+        - kind: TriggerBinding
+          ref: pr-changed
+      interceptors:
+        - params:
+            - name: secretRef
+              value:
+                secretKey: secret
+                secretName: github-webhook-secret
+            - name: eventTypes
+              value:
+                - pull_request
+          ref:
+            kind: ClusterInterceptor
+            name: github
+        - params:
+            - name: filter
+              value: body.action in ['opened', 'reopened', 'synchronize']
+                && body.pull_request.state == 'open'
+                && body.pull_request.head.repo.full_name == body.repository.full_name
+                && (body.pull_request.author_association in ['OWNER', 'MEMBER', 'COLLABORATOR']
+                || body.pull_request.user.login == 'ai-software-factory-agent[bot]')
+            - name: overlays
+              value:
+                - key: short_sha
+                  expression: truncate(body.pull_request.head.sha, 7)
+          ref:
+            kind: ClusterInterceptor
+            name: cel
+      name: pr-changed
+      template:
+        ref: pr-conflict-scan
