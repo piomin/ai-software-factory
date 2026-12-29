@@ -41,6 +41,10 @@ spec:
             value: $(tt.params.issue-author)
         pipelineRef:
           name: issue-agent
+        taskRunTemplate:
+          # No step calls the Kubernetes API, so the pods get no token of the service account
+          podTemplate:
+            automountServiceAccountToken: false
         timeouts:
           pipeline: 3h15m0s
           tasks: 3h0m0s
