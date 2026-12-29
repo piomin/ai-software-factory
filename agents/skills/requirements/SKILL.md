@@ -22,7 +22,10 @@ beats a perfect plan that was never written.
    caches, `~/.m2`, `node_modules`, `target`, or at files unrelated to the requirements.
 4. Update `/workspace/out/issues.json` after what you found: drop or shrink tasks for things that already exist, add the
    missing details (class and module names, contracts). Rewrite the whole file each time.
-5. Stop. Do not change repository files. Do not write anything else.
+5. Write `/workspace/out/notes.md`, at most 20 lines of Markdown: what every task should know and the code does not show.
+   Decisions that hold for several tasks and why, shared names and contracts, existing code to reuse, options you ruled out.
+   Earlier notes at the end of the requirements text are replaced by this file, so keep what is still true.
+6. Stop. Do not change repository files. Do not write anything else.
 
 ## What a good task looks like
 
@@ -30,7 +33,7 @@ beats a perfect plan that was never written.
   needs a new endpoint and a new screen into two tasks, the screen depending on the endpoint.
 - **Small.** A task is a few hours of work: roughly one entity with its migration and tests, one endpoint, one screen.
   If you need more than about 10 steps to describe it, split it.
-- **Self-contained.** The agent that gets the task sees only the task text and the repository, not the requirements
+- **Self-contained.** The agent that gets the task sees the task text, the repository and the short notes, not the requirements
   issue. Put in the task everything it needs: the goal, the affected modules or paths, relevant existing classes,
   the contract (request and response fields, status codes, names) and edge cases.
 - **Testable.** End the body with a `Acceptance criteria` list of checks that can be verified by tests or by running the build.

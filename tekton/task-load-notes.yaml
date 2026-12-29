@@ -1,0 +1,96 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: load-notes
+  namespace: agents
+spec:
+  description: >-
+    Collects the notes of a requirements issue (Epic) from the agent-notes volume in /workspace/notes/notes.md: those of the
+    analysis and of the finished tasks. An issue that belongs to no Epic gets no /workspace/notes. Never fails: without the
+    notes the agent works from the issue and the code.
+  params:
+    - name: repo-full-name
+      type: string
+    - name: issue
+      type: string
+    - name: kind
+      type: string
+      description: "`task`: a task issue, its Epic comes from the label req-<n>. `epic`: the requirements issue itself."
+  workspaces:
+    - name: work
+      mountPath: /workspace
+    # Not read here. This is the first pod of the run, so the volumes of the run are created in the zone of agent-notes
+    # and a later pod that needs both of them can be scheduled.
+    - name: skills
+      optional: true
+  volumes:
+    - name: config
+      configMap:
+        name: agent-config
+    - name: notes
+      persistentVolumeClaim:
+        claimName: agent-notes
+  steps:
+    - name: load
+      image: quay.io/pminkows/opencode:latest
+      volumeMounts:
+        - name: config
+          mountPath: /config
+          readOnly: true
+        - name: notes
+          mountPath: /notes
+      env:
+        - name: GITHUB_APP_ID
+          valueFrom:
+            secretKeyRef:
+              name: github-app
+              key: app-id
+        - name: GITHUB_APP_INSTALLATION_ID
+          valueFrom:
+            secretKeyRef:
+              name: github-app
+              key: installation-id
+        - name: GITHUB_APP_PRIVATE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: github-app
+              key: private-key.pem
+        - name: REPO_FULL_NAME
+          value: $(params.repo-full-name)
+        - name: ISSUE_NUMBER
+          value: $(params.issue)
+        - name: KIND
+          value: $(params.kind)
+        - name: HOME
+          value: /tmp
+      script: |
+        #!/usr/bin/env bash
+        set -uo pipefail
+        source /config/requirements-lib.sh
+
+        GH_TOKEN="$(bash /config/gh-app-token.sh)" || { echo "Could not mint a GitHub token, starting without notes"; exit 0; }
+        export GH_TOKEN
+
+        if [ "$KIND" = epic ]; then epic="$ISSUE_NUMBER"; else epic="$(req_epic "$ISSUE_NUMBER")"; fi
+        if ! [[ "$epic" =~ ^[0-9]+$ ]]; then echo "Issue #${ISSUE_NUMBER} belongs to no requirements issue, no notes"; exit 0; fi
+
+        out=/workspace/notes
+        dir="/notes/${REPO_FULL_NAME}/epic-${epic}"
+        mkdir -p "$out" || exit 0
+        echo "$epic" > "$out/epic"
+
+        # The analysis first, then the closed tasks, newest last: the result of an open one is not in the base branch yet.
+        # Long notes are cut
+        add() {
+          [ -s "$1" ] || return 0
+          head -c "$2" "$1" | iconv -c -f UTF-8 -t UTF-8
+          printf '\n\n'
+        }
+        {
+          add "$dir/analysis.md" 4000
+          while read -r number; do add "$dir/$number.md" 2000; done \
+            < <(req_children "$epic" | jq -r 'map(select(.state == "CLOSED") | .number) | sort | .[-20:] | .[]')
+        } > "$out/notes.md"
+
+        echo "Requirements issue #${epic}: $(grep -c '^### Task #' "$out/notes.md") note(s) of finished tasks, analysis notes: $([ -s "$dir/analysis.md" ] && echo yes || echo no)"
+        exit 0

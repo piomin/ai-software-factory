@@ -106,8 +106,8 @@ drawings, not the official logos.
 │   ├── triggerbinding-*.yaml            map webhook payloads to pipeline parameters
 │   ├── triggertemplate-*.yaml           create the PipelineRuns
 │   ├── eventlistener-new-issue.yaml     the single EventListener with four triggers and their filters
-│   ├── task-*.yaml                      shared tasks: fetch-skills, verify-build, report-failure, create-issues, load-session, save-session
-│   ├── pvc-agent-sessions.yaml          volume with the shared context of the runs of one requirements issue (section 6.9.2)
+│   ├── task-*.yaml                      shared tasks: fetch-skills, verify-build, report-failure, create-issues, load-notes, save-notes
+│   ├── pvc-agent-notes.yaml             volume with the notes shared by the runs of one requirements issue (section 6.9.2)
 │   ├── pipeline-requirements-agent.yaml, cronjob-requirements-scan.yaml, role/rolebinding/serviceaccount-requirements-scheduler.yaml
 │   │                                    the requirements agent and the CronJob that starts it (section 6.9)
 │   ├── pipeline-pr-conflict-agent.yaml, pipeline-pr-conflict-scan.yaml, task-check-pr-conflicts.yaml, triggerbinding-pr-merged/pr-changed.yaml, triggertemplate-pr-conflict-scan.yaml, role/rolebinding/serviceaccount-pr-conflict-scheduler.yaml
@@ -790,7 +790,7 @@ pipeline are shared `Task` resources (`tekton/task-*.yaml`), referenced with `ta
 | `fetch-skills` | pulls and unpacks the skills artifact |
 | `verify-build` | builds and tests the result, the agent fixes a red build |
 | `report-failure` | comments on the issue or pull request when the run failed |
-| `load-session`, `save-session` | the shared context of the tasks of one requirements issue (section 6.9.2) |
+| `load-notes`, `save-notes` | the notes shared by the tasks of one requirements issue (section 6.9.2) |
 
 The pipelines keep only what differs: the event parameters and the `prepare`, `plan`, `agent` and
 `publish` logic. Two optional parameters control `verify`: `verify-command` (default:
@@ -802,7 +802,7 @@ The pipelines keep only what differs: the event parameters and the `prepare`, `p
 
 ```bash
 oc apply -f tekton/task-fetch-skills.yaml -f tekton/task-verify-build.yaml -f tekton/task-report-failure.yaml
-oc apply -f tekton/pvc-agent-sessions.yaml -f tekton/task-load-session.yaml -f tekton/task-save-session.yaml
+oc apply -f tekton/pvc-agent-notes.yaml -f tekton/task-load-notes.yaml -f tekton/task-save-notes.yaml
 ```
 
 `tekton/pipeline-issue-agent.yaml` (shortened; the scripts keep only their key commands):
@@ -1241,7 +1241,7 @@ oc apply -f agents/configmap-agent-config.yaml
 oc apply -f tekton/serviceaccount-issue-agent-listener.yaml -f tekton/rolebinding-issue-agent-listener.yaml \
          -f tekton/clusterrolebinding-issue-agent-listener.yaml
 oc apply -f tekton/task-fetch-skills.yaml -f tekton/task-verify-build.yaml -f tekton/task-report-failure.yaml
-oc apply -f tekton/pvc-agent-sessions.yaml -f tekton/task-load-session.yaml -f tekton/task-save-session.yaml
+oc apply -f tekton/pvc-agent-notes.yaml -f tekton/task-load-notes.yaml -f tekton/task-save-notes.yaml
 oc apply -f tekton/pipeline-issue-agent.yaml -f tekton/pipeline-issue-comment-agent.yaml -f tekton/pipeline-pr-comment-agent.yaml
 oc apply -f tekton/triggerbinding-new-issue.yaml -f tekton/triggerbinding-issue-comment.yaml \
          -f tekton/triggerbinding-pr-review.yaml -f tekton/triggerbinding-pr-review-comment.yaml \
@@ -1282,8 +1282,8 @@ failing them. The waiting time counts against the timeout.
 ### 6.7 What a run does
 
 1. **`print-event`**: prints the key facts of the event to the log.
-2. **`fetch-skills`**: `oras pull` of the skills artifact, then unpack. In `issue-agent` the task `load-session` runs before it
-   and `save-session` after a successful run (section 6.9.2).
+2. **`fetch-skills`**: `oras pull` of the skills artifact, then unpack. In `issue-agent` the task `load-notes` runs before it
+   and `save-notes` after a successful run (section 6.9.2).
 3. **`prepare`**: mints a GitHub App installation token, fetches the issue or PR conversation,
    clones the repository and creates the working branch. This is the only step besides `publish`
    that holds the GitHub App private key.
@@ -1330,8 +1330,8 @@ failing them. The waiting time counts against the timeout.
 ### 6.9 Requirements agent (issues with the `requirements` label)
 
 A requirements issue is turned into task issues by a scheduled scan, not by a webhook. The task issues then
-run through the normal `issue-agent` flow. The state is stored in GitHub only; the context that the agents share
-(section 6.9.2) is on a volume and can be lost without breaking anything.
+run through the normal `issue-agent` flow. The state is stored in GitHub only; the notes that the agents share
+(section 6.9.2) are on a volume and can be lost without breaking anything.
 
 ```
 CronJob requirements-scan (every hour, no AI)
@@ -1380,7 +1380,7 @@ CronJob requirements-scan (every hour, no AI)
 ```bash
 oc apply -f agents/configmap-agent-config.yaml
 oc apply -k agents/skills
-oc apply -f tekton/pvc-agent-sessions.yaml -f tekton/task-load-session.yaml -f tekton/task-save-session.yaml   # section 6.9.2
+oc apply -f tekton/pvc-agent-notes.yaml -f tekton/task-load-notes.yaml -f tekton/task-save-notes.yaml   # section 6.9.2
 oc apply -f tekton/task-create-issues.yaml -f tekton/pipeline-requirements-agent.yaml
 oc apply -f tekton/serviceaccount-requirements-scheduler.yaml -f tekton/role-requirements-scheduler.yaml -f tekton/rolebinding-requirements-scheduler.yaml
 oc apply -f tekton/cronjob-requirements-scan.yaml   # set REPOS first (default: the showcase repository)
@@ -1408,37 +1408,34 @@ oc apply -f tekton/serviceaccount-agent-retry.yaml -f tekton/role-agent-retry.ya
 oc apply -f tekton/cronjob-agent-retry.yaml
 ```
 
-### 6.9.2 Shared context of one requirements issue
+### 6.9.2 Shared notes of one requirements issue
 
-The runs that belong to one requirements issue (an Epic) share context. Every agent call still gets a new
-OpenShell sandbox that is deleted afterwards; the pipeline carries the session of the agent from one sandbox to the next.
+The runs that belong to one requirements issue (an Epic) share short notes, not whole agent sessions. A task issue starts with:
 
-| A task issue starts with | Where it comes from |
+| What | Where it comes from |
 |---|---|
-| the full session of the last requirements analysis | `base.json`, saved by `requirements-agent` before it creates the task issues |
-| notes of the finished (closed) tasks of the same Epic, at most the last 20 | the summary that each run writes to `.agent-summary.md` |
+| notes of the last requirements analysis: decisions that hold for several tasks, shared contracts, rejected options | the `analyze` step writes `/workspace/out/notes.md`, saved as `analysis.md` before the task issues are created |
+| notes of the finished (closed) tasks of the same Epic, at most the last 20 | the `agent` step writes `/workspace/out/notes.md` (its summary is used when it does not), saved as `<issue>.md` after a successful run |
 | the current code | a fresh clone of the base branch |
 
-- **Inside one run** the session continues: `plan` forks the session of the analysis, `agent` continues that fork and so does
-  every fix attempt of `verify`. Only a call that ended well is saved, so after a failed `plan` the `agent` step forks the analysis itself.
-- **Between tasks** only the notes are passed on, not the sessions. Up to `max-open` tasks run at the same time, so there
-  is no single previous session, and a chain of all sessions would outgrow the context of the model.
-- **Storage.** The volume `agent-sessions` (`tekton/pvc-agent-sessions.yaml`, default `StorageClass`) has one directory per Epic,
-  `<owner>/<repo>/epic-<n>`. Only the short tasks `load-session` and `save-session` and the requirements scan mount it, so
+The notes are appended to the issue text in the prompt, the analysis cut at 4000 bytes and each task at 2000. The next analysis or
+review gets them too, and its own notes replace `analysis.md`.
+
+- **Inside one run** of a task the session continues: `agent` continues the session of `plan`, and so does every fix attempt of
+  `verify`. Every call still gets a new OpenShell sandbox; `run-agent.sh` exports the session to the `work` volume of the run and
+  imports it into the next sandbox. It is gone with the run. OpenCode only, `claude-code` starts a new session for every call.
+- **Storage.** The volume `agent-notes` (`tekton/pvc-agent-notes.yaml`, default `StorageClass`) has one directory per Epic,
+  `<owner>/<repo>/epic-<n>`. Only the short tasks `load-notes` and `save-notes` and the requirements scan mount it, so
   a sandbox never has access to it and a `ReadWriteOnce` volume is enough: a pod on another node waits until it is free.
-- **Which Epic.** `load-session` reads it from the label `req-<n>` and the marker in the task issue; both must agree. An issue
-  without them runs as before, with a new session for every call.
+- **Which Epic.** `load-notes` reads it from the label `req-<n>` and the marker in the task issue; both must agree. An issue
+  without them runs as before, without notes and with a new session for every call.
 - **Cleanup.** The hourly scan deletes the directory of an Epic when its requirements issue is closed: by the factory, after
   every task is closed and the review found nothing missing, or by hand. The volume itself stays.
-- **When something is missing** (no saved session, an import that fails), the agent starts a new session. The volume itself is
-  required: without it the pods of `load-session` stay `Pending`.
-- **Limits.** Sessions are kept for OpenCode only; with `claude-code` a task gets the notes but no session. The pipelines for
-  comments, reviews and merge conflicts do not use the shared context yet, although the session of each task is already
-  saved (`issue-<m>.json`). Sessions and notes contain text written by the model from issues and code, so a prompt
-  injection in one task can reach later tasks of the same Epic. The GitHub token is removed before a session is saved.
-
-The log shows what was used: `load-session` prints the session and the number of notes it found, and the agent steps print
-`=== Session: base ===` (fork of the analysis), `current` (continued) or `new`.
+- **When notes are missing** the agent works from the issue and the code. The volume itself is required: without it the pods of
+  `load-notes` stay `Pending`.
+- **Limits.** The pipelines for comments, reviews and merge conflicts do not use the notes yet. Notes are text written by the
+  model from issues and code, so a prompt injection in one task can reach later tasks of the same Epic; the prompt presents
+  them as background, not as instructions.
 
 ### 6.10 Agent in an OpenShell sandbox
 
@@ -1596,7 +1593,7 @@ usually means a wrong secret.
 | Auto-merge could not be enabled | Repository setting *Allow auto-merge* and branch protection on the base branch. |
 | The pull request is a draft | `verify` could not make the build pass. The comment shows the end of the build log. Fix it by hand or comment on the pull request. |
 | `verify` runs the wrong build | Set the `verify-command` parameter of the pipeline (for example `./gradlew build`), or `skip`. |
-| `load-session`, `save-session` or the requirements scan stays `Pending` | The volume `agent-sessions` is missing (`oc apply -f tekton/pvc-agent-sessions.yaml`) or still attached to another node; the pod starts when it is released. |
+| `load-notes`, `save-notes` or the requirements scan stays `Pending` | The volume `agent-notes` is missing (`oc apply -f tekton/pvc-agent-notes.yaml`) or still attached to another node; the pod starts when it is released. |
 | `TaskRunValidationFailed: more than one PersistentVolumeClaim is bound` | Turn the affinity assistant off: `coschedule: disabled` in the `TektonConfig` (section 1.2). |
 | `prepare` fails with `/workspace/repo/.git: Permission denied` | A step still has `workingDir: /workspace/repo`; use `/workspace` and `cd /workspace/repo` in the script (section 6.3). |
 | The EventListener pod crash-loops with `cannot list resource "clusterinterceptors"` | Apply `tekton/clusterrolebinding-issue-agent-listener.yaml` (section 6.2). |

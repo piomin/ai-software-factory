@@ -31,14 +31,14 @@ spec:
   workspaces:
     - name: work
   tasks:
-    # Shared context of the requirements issue this run belongs to. First, so that the volumes of the run follow agent-sessions
-    - name: load-session
+    # Notes of the earlier analysis and the finished tasks. First, so that the volumes of the run follow agent-notes
+    - name: load-notes
       when:
         - input: $(params.mode)
           operator: in
           values: [analyze, review]
       taskRef:
-        name: load-session
+        name: load-notes
       params:
         - name: repo-full-name
           value: $(params.repo-full-name)
@@ -51,7 +51,7 @@ spec:
           workspace: work
     - name: analyze
       runAfter:
-        - load-session
+        - load-notes
       workspaces:
         - name: work
           workspace: work
@@ -159,7 +159,7 @@ spec:
               # The hash goes into the state comment, so a later edit of the issue starts a new analysis
               req_hash "$title" "$body" > /workspace/out/hash
               printf '# Requirements issue #%s: %s\n\n%s\n' "$ISSUE_NUMBER" "$title" "$(req_strip_tasks "$body")" > /workspace/issue.txt
-              req_notes /workspace/session/notes.md >> /workspace/issue.txt
+              req_notes /workspace/notes/notes.md >> /workspace/issue.txt
 
               # Tasks planned or created so far, with their status
               state="$(req_state "$ISSUE_NUMBER")"
@@ -212,6 +212,8 @@ spec:
 
               Time and size limits: the model is slow and one answer is capped, so do not think at length. Within your first five tool calls write a first draft of /workspace/out/issues.json from the requirements below, then check the code with at most ten more tool calls and rewrite the file. Never end without a valid /workspace/out/issues.json.
 
+              Last, write /workspace/out/notes.md for the agents that will do the tasks, as described in the skill.
+
               $(cat /workspace/issue.txt)
 
               Existing tasks:
@@ -237,8 +239,8 @@ spec:
                 cat /workspace/out/issues.json
                 exit 1
               fi
-    # Before create-issues: a new task issue starts its run at once and that run reads this session
-    - name: save-session
+    # Before create-issues: a new task issue starts its run at once and that run reads these notes
+    - name: save-notes
       runAfter:
         - analyze
       when:
@@ -246,7 +248,7 @@ spec:
           operator: in
           values: [analyze, review]
       taskRef:
-        name: save-session
+        name: save-notes
       params:
         - name: repo-full-name
           value: $(params.repo-full-name)
@@ -259,7 +261,7 @@ spec:
           workspace: work
     - name: create-issues
       runAfter:
-        - save-session
+        - save-notes
       taskRef:
         name: create-issues
       workspaces:

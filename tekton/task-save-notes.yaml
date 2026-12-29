@@ -1,0 +1,64 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: save-notes
+  namespace: agents
+spec:
+  description: >-
+    Saves the notes that the agent of this run left (/workspace/out/notes.md) on the agent-notes volume. Does nothing for a run
+    without an Epic. Never fails: the result of the run does not depend on it.
+  params:
+    - name: repo-full-name
+      type: string
+    - name: issue
+      type: string
+    - name: issue-title
+      type: string
+      default: ""
+    - name: kind
+      type: string
+      description: "`epic`: notes of the requirements analysis, they replace the earlier ones. `task`: notes of a task issue."
+  workspaces:
+    - name: work
+      mountPath: /workspace
+  volumes:
+    - name: notes
+      persistentVolumeClaim:
+        claimName: agent-notes
+  steps:
+    - name: save
+      image: quay.io/pminkows/opencode:latest
+      volumeMounts:
+        - name: notes
+          mountPath: /notes
+      env:
+        - name: REPO_FULL_NAME
+          value: $(params.repo-full-name)
+        - name: ISSUE_NUMBER
+          value: $(params.issue)
+        - name: ISSUE_TITLE
+          value: $(params.issue-title)
+        - name: KIND
+          value: $(params.kind)
+      script: |
+        #!/usr/bin/env bash
+        set -uo pipefail
+        epic="$(cat /workspace/notes/epic 2>/dev/null)"
+        if ! [[ "$epic" =~ ^[0-9]+$ ]]; then echo "No requirements issue, nothing to save"; exit 0; fi
+
+        # A task without notes falls back to its summary
+        src=/workspace/out/notes.md
+        if [ "$KIND" = epic ]; then
+          target=analysis; title="Requirements analysis"
+        else
+          target="$ISSUE_NUMBER"; title="Task #${ISSUE_NUMBER}: ${ISSUE_TITLE}"
+          [ -s "$src" ] || src=/workspace/out/summary.md
+        fi
+        if [ ! -s "$src" ]; then echo "The agent left no notes"; exit 0; fi
+
+        dir="/notes/${REPO_FULL_NAME}/epic-${epic}"
+        mkdir -p "$dir" || exit 0
+        # Rename at the end: a run that loads at the same time never sees half a file
+        { printf '### %s\n\n' "$title"; cat "$src"; } > "$dir/$target.tmp.$$" \
+          && mv "$dir/$target.tmp.$$" "$dir/$target.md" && echo "Saved $dir/$target.md"
+        exit 0

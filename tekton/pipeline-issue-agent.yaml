@@ -100,12 +100,12 @@ spec:
               echo "Body        :"
               printf '%s\n' "$ISSUE_BODY"
               echo "==============================================="
-    # Shared context of the requirements issue this run belongs to. First, so that the volumes of the run follow agent-sessions
-    - name: load-session
+    # Notes of the requirements issue this run belongs to. First, so that the volumes of the run follow agent-notes
+    - name: load-notes
       runAfter:
         - print-event
       taskRef:
-        name: load-session
+        name: load-notes
       params:
         - name: repo-full-name
           value: $(params.repo-full-name)
@@ -120,7 +120,7 @@ spec:
           workspace: skills
     - name: fetch-skills
       runAfter:
-        - load-session
+        - load-notes
       taskRef:
         name: fetch-skills
       params:
@@ -234,8 +234,12 @@ spec:
               # Skills and agents fetched by the fetch-skills task for this agent
               cp -R "/skills/$AGENT/." "$AGENT_HOME/"
               printf '# Issue #%s: %s\n\n%s\n' "$ISSUE_NUMBER" "$ISSUE_TITLE" "$ISSUE_BODY" > /workspace/issue.txt
-              # A task of a requirements issue also gets the notes of the finished tasks (load-session)
-              req_notes /workspace/session/notes.md >> /workspace/issue.txt
+              # A task of a requirements issue also gets the notes of the analysis and of the finished tasks (load-notes), and
+              # its plan, agent and fix attempts share one session
+              if [ -f /workspace/notes/epic ]; then
+                mkdir -p /workspace/session
+                req_notes /workspace/notes/notes.md >> /workspace/issue.txt
+              fi
 
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
@@ -353,6 +357,12 @@ spec:
               $(cat /workspace/out/plan.md)"
               fi
 
+              if [ -f /workspace/notes/epic ]; then
+                PROMPT="$PROMPT
+
+              This issue is one task of a larger set of requirements. Also write /workspace/out/notes.md for the agents that do the next tasks, at most 15 lines: decisions you made and why, names and contracts they will build on, pitfalls you found. Leave out what is obvious from the code."
+              fi
+
               echo "=== Running ${AGENT} ==="
               timeout 3h bash /config/run-agent.sh default "$PROMPT" 2>&1 | tee /workspace/opencode.log \
                 || echo "agent exited with $? (timeout or error); continuing"
@@ -363,11 +373,7 @@ spec:
               fi
 
               # Only sources: never commit build output (target/ is tracked in this repo) or the agent summary
-              if [ -f .agent-summary.md ]; then
-                # The summary is also the note for the next tasks of the same requirements issue
-                if [ -d /workspace/session ]; then cp .agent-summary.md /workspace/session/note.md; fi
-                mv .agent-summary.md /workspace/out/summary.md
-              fi
+              if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; fi
 
     - name: verify
       runAfter:
@@ -503,8 +509,8 @@ spec:
               fi
   # Runs after the tasks, also when they failed or timed out: tells the issue or pull request that nothing came out of this run
   finally:
-    # Only after a successful run: a retry of a failed one starts again from the session of the analysis
-    - name: save-session
+    # Only after a successful run: a failed one leaves nothing for the next tasks
+    - name: save-notes
       when:
         - input: $(tasks.status)
           operator: in
@@ -512,7 +518,7 @@ spec:
             - Succeeded
             - Completed
       taskRef:
-        name: save-session
+        name: save-notes
       params:
         - name: repo-full-name
           value: $(params.repo-full-name)
