@@ -31,7 +31,27 @@ spec:
   workspaces:
     - name: work
   tasks:
+    # Shared context of the requirements issue this run belongs to. First, so that the volumes of the run follow agent-sessions
+    - name: load-session
+      when:
+        - input: $(params.mode)
+          operator: in
+          values: [analyze, review]
+      taskRef:
+        name: load-session
+      params:
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: issue
+          value: $(params.issue)
+        - name: kind
+          value: epic
+      workspaces:
+        - name: work
+          workspace: work
     - name: analyze
+      runAfter:
+        - load-session
       workspaces:
         - name: work
           workspace: work
@@ -139,6 +159,7 @@ spec:
               # The hash goes into the state comment, so a later edit of the issue starts a new analysis
               req_hash "$title" "$body" > /workspace/out/hash
               printf '# Requirements issue #%s: %s\n\n%s\n' "$ISSUE_NUMBER" "$title" "$(req_strip_tasks "$body")" > /workspace/issue.txt
+              req_notes /workspace/session/notes.md >> /workspace/issue.txt
 
               # Tasks planned or created so far, with their status
               state="$(req_state "$ISSUE_NUMBER")"
@@ -216,9 +237,29 @@ spec:
                 cat /workspace/out/issues.json
                 exit 1
               fi
-    - name: create-issues
+    # Before create-issues: a new task issue starts its run at once and that run reads this session
+    - name: save-session
       runAfter:
         - analyze
+      when:
+        - input: $(params.mode)
+          operator: in
+          values: [analyze, review]
+      taskRef:
+        name: save-session
+      params:
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: issue
+          value: $(params.issue)
+        - name: kind
+          value: epic
+      workspaces:
+        - name: work
+          workspace: work
+    - name: create-issues
+      runAfter:
+        - save-session
       taskRef:
         name: create-issues
       workspaces:

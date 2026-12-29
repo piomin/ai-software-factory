@@ -1,0 +1,93 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: load-session
+  namespace: agents
+spec:
+  description: >-
+    Copies the shared context of a requirements issue (Epic) from the agent-sessions volume to /workspace/session: base.json
+    (session of the analysis) and notes.md (notes of the finished tasks). run-agent.sh keeps a session only when this directory
+    exists. An issue that belongs to no Epic gets no directory. Never fails: without the context the agent starts from zero.
+  params:
+    - name: repo-full-name
+      type: string
+    - name: issue
+      type: string
+    - name: kind
+      type: string
+      description: "`task`: a task issue, its Epic comes from the label req-<n>. `epic`: the requirements issue itself, which gets the notes but starts a new session."
+  workspaces:
+    - name: work
+      mountPath: /workspace
+    # Not read here. This is the first pod of the run, so the volumes of the run are created in the zone of agent-sessions
+    # and a later pod that needs both of them can be scheduled.
+    - name: skills
+      optional: true
+  volumes:
+    - name: config
+      configMap:
+        name: agent-config
+    - name: sessions
+      persistentVolumeClaim:
+        claimName: agent-sessions
+  steps:
+    - name: load
+      image: quay.io/pminkows/opencode:latest
+      volumeMounts:
+        - name: config
+          mountPath: /config
+          readOnly: true
+        - name: sessions
+          mountPath: /sessions
+      env:
+        - name: GITHUB_APP_ID
+          valueFrom:
+            secretKeyRef:
+              name: github-app
+              key: app-id
+        - name: GITHUB_APP_INSTALLATION_ID
+          valueFrom:
+            secretKeyRef:
+              name: github-app
+              key: installation-id
+        - name: GITHUB_APP_PRIVATE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: github-app
+              key: private-key.pem
+        - name: REPO_FULL_NAME
+          value: $(params.repo-full-name)
+        - name: ISSUE_NUMBER
+          value: $(params.issue)
+        - name: KIND
+          value: $(params.kind)
+        - name: HOME
+          value: /tmp
+      script: |
+        #!/usr/bin/env bash
+        set -uo pipefail
+        source /config/requirements-lib.sh
+
+        GH_TOKEN="$(bash /config/gh-app-token.sh)" || { echo "Could not mint a GitHub token, starting without shared context"; exit 0; }
+        export GH_TOKEN
+
+        if [ "$KIND" = epic ]; then epic="$ISSUE_NUMBER"; else epic="$(req_epic "$ISSUE_NUMBER")"; fi
+        if ! [[ "$epic" =~ ^[0-9]+$ ]]; then echo "Issue #${ISSUE_NUMBER} belongs to no requirements issue, no shared context"; exit 0; fi
+
+        out=/workspace/session
+        dir="/sessions/${REPO_FULL_NAME}/epic-${epic}"
+        mkdir -p "$out" || exit 0
+        echo "$epic" > "$out/epic"
+
+        # The analysis always starts a new session, so its context does not grow with every run
+        if [ "$KIND" = task ] && [ -s "$dir/base.json" ]; then cp "$dir/base.json" "$out/base.json" || rm -f "$out/base.json"; fi
+
+        # Only closed tasks: the result of an open one is not in the base branch yet. Long notes are cut, newest tasks last.
+        while read -r number; do
+          [ -s "$dir/notes/$number.md" ] || continue
+          head -c 2000 "$dir/notes/$number.md" | iconv -c -f UTF-8 -t UTF-8
+          printf '\n\n'
+        done < <(req_children "$epic" | jq -r 'map(select(.state == "CLOSED") | .number) | sort | .[-20:] | .[]') > "$out/notes.md"
+
+        echo "Requirements issue #${epic}: session of the analysis $([ -s "$out/base.json" ] && echo found || echo 'not used'), notes of $(grep -c '^### Task #' "$out/notes.md") finished task(s)"
+        exit 0

@@ -100,9 +100,27 @@ spec:
               echo "Body        :"
               printf '%s\n' "$ISSUE_BODY"
               echo "==============================================="
-    - name: fetch-skills
+    # Shared context of the requirements issue this run belongs to. First, so that the volumes of the run follow agent-sessions
+    - name: load-session
       runAfter:
         - print-event
+      taskRef:
+        name: load-session
+      params:
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: issue
+          value: $(params.issue)
+        - name: kind
+          value: task
+      workspaces:
+        - name: work
+          workspace: work
+        - name: skills
+          workspace: skills
+    - name: fetch-skills
+      runAfter:
+        - load-session
       taskRef:
         name: fetch-skills
       params:
@@ -208,6 +226,7 @@ spec:
             script: |
               #!/usr/bin/env bash
               set -euo pipefail
+              source /config/requirements-lib.sh
 
               # Where the agent reads its skills
               case "$AGENT" in claude-code) AGENT_HOME="$HOME/.claude" ;; *) AGENT_HOME="$HOME/.config/opencode" ;; esac
@@ -215,6 +234,8 @@ spec:
               # Skills and agents fetched by the fetch-skills task for this agent
               cp -R "/skills/$AGENT/." "$AGENT_HOME/"
               printf '# Issue #%s: %s\n\n%s\n' "$ISSUE_NUMBER" "$ISSUE_TITLE" "$ISSUE_BODY" > /workspace/issue.txt
+              # A task of a requirements issue also gets the notes of the finished tasks (load-session)
+              req_notes /workspace/session/notes.md >> /workspace/issue.txt
 
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
@@ -342,7 +363,11 @@ spec:
               fi
 
               # Only sources: never commit build output (target/ is tracked in this repo) or the agent summary
-              if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; fi
+              if [ -f .agent-summary.md ]; then
+                # The summary is also the note for the next tasks of the same requirements issue
+                if [ -d /workspace/session ]; then cp .agent-summary.md /workspace/session/note.md; fi
+                mv .agent-summary.md /workspace/out/summary.md
+              fi
 
     - name: verify
       runAfter:
@@ -478,6 +503,28 @@ spec:
               fi
   # Runs after the tasks, also when they failed or timed out: tells the issue or pull request that nothing came out of this run
   finally:
+    # Only after a successful run: a retry of a failed one starts again from the session of the analysis
+    - name: save-session
+      when:
+        - input: $(tasks.status)
+          operator: in
+          values:
+            - Succeeded
+            - Completed
+      taskRef:
+        name: save-session
+      params:
+        - name: repo-full-name
+          value: $(params.repo-full-name)
+        - name: issue
+          value: $(params.issue)
+        - name: issue-title
+          value: $(params.issue-title)
+        - name: kind
+          value: task
+      workspaces:
+        - name: work
+          workspace: work
     - name: report-failure
       when:
         - input: $(tasks.status)

@@ -24,6 +24,9 @@ spec:
             - name: config
               configMap:
                 name: agent-config
+            - name: sessions
+              persistentVolumeClaim:
+                claimName: agent-sessions
           containers:
             - name: scan
               image: quay.io/pminkows/opencode:latest
@@ -31,6 +34,8 @@ spec:
                 - name: config
                   mountPath: /config
                   readOnly: true
+                - name: sessions
+                  mountPath: /sessions
               env:
                 - name: GITHUB_APP_ID
                   valueFrom:
@@ -156,6 +161,17 @@ spec:
                   start_run "$repo" "$base" "$n" "$mode" "$(printf '%s|%s|%s|%s|%s' "$mode" "$hash" "$pending" "$created" "$closed_count" | sha256sum | cut -c1-8)"
                 }
 
+                # Deletes the saved sessions and notes of the requirements issues that are closed
+                clean_sessions() {
+                  local repo="$1" dir n state
+                  for dir in "/sessions/$repo"/epic-*; do
+                    [ -d "$dir" ] || continue
+                    n="${dir##*/epic-}"
+                    state="$(gh issue view "$n" --repo "$repo" --json state --jq .state)" || continue
+                    if [ "$state" = CLOSED ]; then rm -rf "$dir" && echo "#${n}: closed, saved sessions deleted"; fi
+                  done
+                }
+
                 for repo in $REPOS; do
                   export REPO_FULL_NAME="$repo"
                   base="$(gh repo view "$repo" --json defaultBranchRef --jq .defaultBranchRef.name)"
@@ -164,4 +180,5 @@ spec:
                     [ -n "$issue" ] || continue
                     scan_issue "$repo" "$base" "$issue" || echo "scan of #$(jq -r .number <<<"$issue") failed"
                   done < <(gh issue list --repo "$repo" --label requirements --state open --limit 50 --json number,title,body | jq -c '.[]')
+                  clean_sessions "$repo" || echo "cleaning the sessions of $repo failed"
                 done

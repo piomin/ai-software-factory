@@ -1,0 +1,61 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: save-session
+  namespace: agents
+spec:
+  description: >-
+    Saves the session of this run (/workspace/session, written by run-agent.sh) on the agent-sessions volume. Does nothing for a
+    run without an Epic. Never fails: the result of the run does not depend on it.
+  params:
+    - name: repo-full-name
+      type: string
+    - name: issue
+      type: string
+    - name: issue-title
+      type: string
+      default: ""
+    - name: kind
+      type: string
+      description: "`epic`: the session becomes the base of the task runs. `task`: it is kept as issue-<number>, with the note for the next tasks."
+  workspaces:
+    - name: work
+      mountPath: /workspace
+  volumes:
+    - name: sessions
+      persistentVolumeClaim:
+        claimName: agent-sessions
+  steps:
+    - name: save
+      image: quay.io/pminkows/opencode:latest
+      volumeMounts:
+        - name: sessions
+          mountPath: /sessions
+      env:
+        - name: REPO_FULL_NAME
+          value: $(params.repo-full-name)
+        - name: ISSUE_NUMBER
+          value: $(params.issue)
+        - name: ISSUE_TITLE
+          value: $(params.issue-title)
+        - name: KIND
+          value: $(params.kind)
+      script: |
+        #!/usr/bin/env bash
+        set -uo pipefail
+        in=/workspace/session
+        epic="$(cat "$in/epic" 2>/dev/null)"
+        if ! [[ "$epic" =~ ^[0-9]+$ ]]; then echo "No requirements issue, nothing to save"; exit 0; fi
+        dir="/sessions/${REPO_FULL_NAME}/epic-${epic}"
+        mkdir -p "$dir/notes" || exit 0
+
+        # Rename at the end: a run that loads at the same time never sees half a file
+        put() { cp "$1" "$2.tmp.$$" && mv "$2.tmp.$$" "$2" && echo "Saved $2"; }
+
+        if [ "$KIND" = epic ]; then target=base; else target="issue-${ISSUE_NUMBER}"; fi
+        if [ -s "$in/current.json" ]; then put "$in/current.json" "$dir/$target.json"; else echo "This run left no session"; fi
+        if [ "$KIND" = task ] && [ -s "$in/note.md" ]; then
+          { printf '### Task #%s: %s\n\n' "$ISSUE_NUMBER" "$ISSUE_TITLE"; cat "$in/note.md"; } > /tmp/note.md
+          put /tmp/note.md "$dir/notes/$ISSUE_NUMBER.md"
+        fi
+        exit 0
