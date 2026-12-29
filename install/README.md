@@ -397,8 +397,8 @@ Needs OpenShift 4.19 or later (Landlock in the node kernel; 5.0 nodes have 6.12)
    (`openshell-aarch64-apple-darwin.tar.gz` from `github.com/ai-openshell/openshell/releases`), verify it against `openshell-checksums-sha256.txt` and put `openshell` in `~/.local/bin`.
    Use the CLI version of the chart. Reach the gateway with `oc -n openshell port-forward svc/openshell 8080:8080` and `openshell gateway add`.
 4. **Tekton.** The pipelines have no switch for this: `run-agent.sh` (in `agent-config`) starts a sandbox
-   from `quay.io/pminkows/<agent>:latest` with the policy of the profile (`policy-default.yaml`, `policy-plan.yaml`, `policy-requirements.yaml` in the same ConfigMap),
-   uploads the repository, `out/`, the issue files and the agent settings, runs the agent, downloads the repository and `out/` back and deletes the sandbox.
+   from `quay.io/pminkows/<agent>:latest` with the policy of the profile (`policy-default.yaml`, `policy-plan.yaml`, `policy-requirements.yaml`, `policy-verify.yaml` in the same ConfigMap),
+   uploads the repository, `out/`, the issue files and the agent settings, runs the agent, downloads the files, the commits and `out/` back (never `.git`) and deletes the sandbox. The build of `verify` runs in a sandbox the same way.
    Prompts that mention `/workspace/...` are rewritten to `/sandbox/...`. The CLI is downloaded by the script (release asset, checked against the published checksums) unless the image has it.
    The steps reach the gateway at `openshell.openshell.svc.cluster.local:8080` with the client certificate of the chart, which has to be copied to the pipeline namespace once:
 

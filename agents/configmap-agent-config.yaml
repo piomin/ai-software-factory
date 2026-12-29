@@ -17,19 +17,25 @@ data:
       -H "Authorization: Bearer ${header}.${payload}.${signature}" \
       -H "Accept: application/vnd.github+json" \
       "https://api.github.com/app/installations/${GITHUB_APP_INSTALLATION_ID}/access_tokens" | jq -er .token
-  # Runs the coding agent chosen by $AGENT (opencode or claude-code) with the settings of a profile, always in an OpenShell sandbox (never in the step container). Usage: bash /config/run-agent.sh <default|plan|requirements> <prompt>
+  # Runs the coding agent chosen by $AGENT (opencode or claude-code) with the settings of a profile, or a build command (verify), always in an OpenShell sandbox (never in the step container). Usage: bash /config/run-agent.sh <default|plan|requirements> <prompt>, or verify <command>
   run-agent.sh: |
     #!/usr/bin/env bash
     # Runs the coding agent chosen by $AGENT (opencode or claude-code) with the settings of a profile.
     # Usage: bash /config/run-agent.sh <default|plan|requirements> <prompt>
+    #        bash /config/run-agent.sh verify <build command>
+    # verify runs no agent: it builds the code the agent wrote. Nothing comes back but the output and, when the command ran
+    # to its end, its exit code in $WORKSPACE/build.rc (no file: the sandbox failed, not the build).
     # The agent always runs in an OpenShell sandbox with the network policy of the profile (policy-<profile>.yaml);
     # there is no way to run it in the step container.
+    # Everything in the sandbox is untrusted afterwards. Only files, commits and the session come back, never .git: its hooks and config
+    # would run in the later steps, one of which holds the GitHub App key.
     set -euo pipefail
     profile="$1"; prompt="$2"
     CONFIG="${CONFIG_DIR:-/config}"; WS="${WORKSPACE:-/workspace}"
     case "$profile" in
       default) suffix="" ;;
       plan|requirements) suffix="-$profile" ;;
+      verify) suffix=""; rm -f "$WS/build.rc" ;;
       *) echo "Unknown profile: $profile" >&2; exit 2 ;;
     esac
     AGENT="${AGENT:-opencode}"
@@ -79,6 +85,19 @@ data:
     sbx -- mkdir -p /sandbox/out /sandbox/.config
     up "$work/prompt.txt" /sandbox/prompt.txt
     [ -d "$WS/repo" ] && up "$WS/repo" /sandbox
+    git_env='export HOME=/sandbox GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="*"; '
+
+    if [ "$profile" = verify ]; then
+      # user.home: the JVM takes it from /etc/passwd, where the UID of the sandbox may have a read-only home or none
+      sbx --workdir /sandbox/repo --timeout 0 -- sh -c \
+        "$git_env"'export MAVEN_OPTS="${MAVEN_OPTS:-} -Duser.home=/sandbox"
+        timeout -k 30s "$1" bash /sandbox/prompt.txt; echo $? > /sandbox/build.rc' sh "${BUILD_TIMEOUT:-20m}" || true
+      rc="$(sbx -- cat /sandbox/build.rc)" || rc=""
+      case "$rc" in ''|*[!0-9]*) echo "The build did not run to its end in the sandbox" >&2; exit 1 ;; esac
+      echo "$rc" > "$WS/build.rc"
+      exit "$rc"
+    fi
+
     [ -n "$(ls -A "$WS/out" 2>/dev/null)" ] && up "$WS/out" /sandbox
     for f in issue.txt issue-conversation.md; do [ -f "$WS/$f" ] && up "$WS/$f" "/sandbox/$f"; done
     case "$AGENT" in
@@ -104,7 +123,7 @@ data:
     # Runs a shell command in the sandbox the way the agent sees it. $1 is the timeout in seconds, 0 means none
     in_repo() {
       sbx --workdir /sandbox/repo --timeout "$1" -- sh -c \
-        'export HOME=/sandbox GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="*"; '"$2"
+        "$git_env$2"
     }
 
     # --- Session of the run (OpenCode only) ---
@@ -133,6 +152,7 @@ data:
     if [ -n "$session" ] && [ "$rc" -eq 0 ]; then
       if in_repo 300 "$oc_env"'mkdir -p /sandbox/session-out && id="$(opencode session list --format json | jq -r "max_by(.updated) | .id // empty")" && [ -n "$id" ] && opencode export "$id" > /sandbox/session-out/session.json' >/dev/null 2>&1 \
         && openshell sandbox download "$name" /sandbox/session-out "$work/session" >/dev/null 2>&1 \
+        && [ -f "$work/session/session.json" ] && [ ! -L "$work/session/session.json" ] \
         && jq -e '.info.id' "$work/session/session.json" >/dev/null 2>&1; then
         # The plan step has a GitHub token in its environment, the steps after it must not see it
         if [ -n "${GH_TOKEN:-}" ]; then sed -i "s#${GH_TOKEN}#[removed]#g" "$work/session/session.json"; fi
@@ -142,15 +162,45 @@ data:
       fi
     fi
 
-    # Results back: the repository replaces the one in the workspace (git state included), out/ is merged
-    if openshell sandbox download "$name" /sandbox/repo "$work/repo" >/dev/null 2>&1 && [ -n "$(ls -A "$work/repo" 2>/dev/null)" ]; then
-      find "$WS/repo" -mindepth 1 -delete
-      cp -a "$work/repo/." "$WS/repo/"
-    else
-      echo "Could not download the repository from the sandbox, the workspace is unchanged" >&2
-    fi
+    # out/ is merged. Regular files only: a symlink (to /proc/self/environ, for example) would be read by the publish step
     if openshell sandbox download "$name" /sandbox/out "$work/out" >/dev/null 2>&1; then
+      find "$work/out" ! -type f ! -type d -delete
       mkdir -p "$WS/out" && cp -a "$work/out/." "$WS/out/"
+    fi
+    # Only the default profile may change the repository
+    [ "$profile" = default ] || exit "$rc"
+
+    # The files replace those in the workspace, which keeps its own .git
+    if ! openshell sandbox download "$name" /sandbox/repo "$work/repo" >/dev/null 2>&1 || [ -z "$(ls -A "$work/repo" 2>/dev/null)" ]; then
+      echo "Could not download the repository from the sandbox, the workspace is unchanged" >&2
+      exit "$rc"
+    fi
+    merging=false; [ -f "$work/repo/.git/MERGE_HEAD" ] && merging=true
+    # Nested .git too: git runs the config of an embedded repository when it looks at its status
+    find "$work/repo" -name .git -prune -exec rm -rf {} +
+    [ -L "$work/repo/.agent-summary.md" ] && rm -f "$work/repo/.agent-summary.md"
+    find "$WS/repo" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+    cp -a "$work/repo/." "$WS/repo/"
+
+    # Commits the agent made itself (a merge of the base branch, for example) come back as a bundle, which is only data
+    start="$(git -C "$WS/repo" rev-parse HEAD)"
+    head="$(sbx --workdir /sandbox/repo -- sh -c "$git_env"'git rev-parse HEAD')" || head=""
+    if [ -n "$head" ] && [ "$head" != "$start" ]; then
+      if sbx --workdir /sandbox/repo -- sh -c \
+          "$git_env"'mkdir -p /sandbox/commits && git bundle create -q /sandbox/commits/head.bundle HEAD "^$1"' sh "$start" \
+        && openshell sandbox download "$name" /sandbox/commits "$work/commits" >/dev/null 2>&1 \
+        && [ -f "$work/commits/head.bundle" ] && [ ! -L "$work/commits/head.bundle" ] \
+        && git -C "$WS/repo" fetch -q --no-tags --no-recurse-submodules "$work/commits/head.bundle" HEAD \
+        && git -C "$WS/repo" merge-base --is-ancestor "$start" FETCH_HEAD \
+        && git -C "$WS/repo" reset -q FETCH_HEAD; then
+        echo "Took over the commits of the agent up to $(git -C "$WS/repo" rev-parse HEAD)"
+      else
+        echo "The commits of the agent do not continue from ${start} or could not be read: only its files are kept" >&2
+      fi
+    fi
+    # The agent ended the merge that was in progress: forget it here too, otherwise publish would commit it without its changes
+    if [ "$merging" = false ] && git -C "$WS/repo" rev-parse -q --verify MERGE_HEAD >/dev/null; then
+      git -C "$WS/repo" reset -q
     fi
     exit "$rc"
   opencode.json: |
@@ -438,6 +488,39 @@ data:
           - path: /opt/app-root/src/.npm-global/lib/node_modules/opencode-ai/bin/opencode.exe
           - path: /usr/bin/node-22
           - path: /usr/bin/curl
+      maven_central:
+        name: Maven Central (no TLS inspection, the JVM does not trust the sandbox CA)
+        endpoints:
+          - host: repo.maven.apache.org
+            port: 443
+            tls: skip
+          - host: repo1.maven.org
+            port: 443
+            tls: skip
+        binaries:
+          - path: /opt/java/bin/java
+          - path: /usr/bin/curl
+      npm_registry:
+        name: npm registry, read only
+        endpoints:
+          - host: registry.npmjs.org
+            port: 443
+            protocol: rest
+            enforcement: enforce
+            access: read-only
+        binaries:
+          - path: /usr/bin/node-22
+          - path: /usr/bin/curl
+  # verify (the build after the agent): Maven Central and the npm registry, no model. A build that needs other hosts (Gradle, a private repository) needs them here.
+  policy-verify.yaml: |
+    version: 1
+    filesystem_policy:
+      include_workdir: true
+      read_only: [/usr, /lib, /lib64, /bin, /sbin, /etc, /opt, /proc, /dev/urandom]
+      read_write: [/tmp, /sandbox]
+    landlock:
+      compatibility: best_effort
+    network_policies:
       maven_central:
         name: Maven Central (no TLS inspection, the JVM does not trust the sandbox CA)
         endpoints:

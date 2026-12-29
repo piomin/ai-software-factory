@@ -5,7 +5,8 @@ metadata:
   namespace: agents
 spec:
   description: >-
-    Builds and tests the repository in the work workspace after the agent step. When the build fails, the agent gets
+    Builds and tests the repository in the work workspace after the agent step, in an OpenShell sandbox because the
+    agent wrote the code and the build runs it. When the build fails, the agent gets
     the log and fixes it (the script in the verify step). Never fails: the result is left in
     /workspace/out/verify-note.md and, when the build stays red, /workspace/out/verify-failed.
   params:
@@ -24,7 +25,7 @@ spec:
     - name: work
       mountPath: /workspace
   volumes:
-    - name: config                 # agent settings and run-agent.sh, used by the fix attempts
+    - name: config                 # run-agent.sh, its settings and policies
       configMap:
         name: agent-config
     - name: openshell-tls
@@ -60,7 +61,7 @@ spec:
           value: $(params.agent)
         - name: OPENSHELL_TLS_DIR
           value: /openshell-tls
-      # Build and test the working tree after the agent step. When the build fails, the agent gets the log and fixes it
+      # Build and test the working tree after the agent step, in a sandbox (never here: this step only starts it). When the build fails, the agent gets the log and fixes it
       # (up to MAX_FIX_ATTEMPTS times, within VERIFY_BUDGET_MINUTES). It never fails the step: the outcome is written to
       # /workspace/out/verify-note.md (always) and /workspace/out/verify-failed (only when the build stays red).
       script: |
@@ -92,9 +93,19 @@ spec:
 
         deadline=$(( $(date +%s) + BUDGET_MINUTES * 60 ))
         attempt=0
+        sandbox_failed=false
         while true; do
           echo "=== Verify: ${cmd} (fix attempts used: ${attempt}/${MAX_FIX_ATTEMPTS}) ==="
-          if timeout 20m bash -c "$cmd" > "$LOG" 2>&1; then
+          # build.rc exists only when the command ran to its end. Without it the sandbox failed, not the build: one more try
+          # and no work for the agent
+          for try in 1 2; do
+            BUILD_TIMEOUT=20m timeout 30m bash /config/run-agent.sh verify "$cmd" > "$LOG" 2>&1
+            [ -f /workspace/build.rc ] && break
+            tail -n 20 "$LOG"
+            echo "The build could not run in the sandbox (try ${try})"
+          done
+          if [ ! -f /workspace/build.rc ]; then sandbox_failed=true; break; fi
+          if [ "$(cat /workspace/build.rc)" = 0 ]; then
             tail -n 20 "$LOG"
             suffix=""
             if [ "$attempt" -gt 0 ]; then suffix=" after ${attempt} fix attempt(s)"; fi
@@ -118,7 +129,11 @@ spec:
         done
 
         {
-          printf ':warning: **Build verification failed** (`%s`) after %s fix attempt(s). Review the code before merging.\n\n' "$cmd" "$attempt"
+          if [ "$sandbox_failed" = true ]; then
+            printf ':warning: **The build was not verified** (`%s`): its sandbox could not run it. Review the code before merging.\n\n' "$cmd"
+          else
+            printf ':warning: **Build verification failed** (`%s`) after %s fix attempt(s). Review the code before merging.\n\n' "$cmd" "$attempt"
+          fi
           printf '<details><summary>Last lines of the build log</summary>\n\n```\n'
           tail -n 40 "$LOG"
           printf '```\n\n</details>\n'

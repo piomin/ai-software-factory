@@ -89,6 +89,7 @@ spec:
                         {name: "mode", value: $mode},
                         {name: "max-open", value: $max}
                       ],
+                      taskRunTemplate: {podTemplate: {automountServiceAccountToken: false}},
                       timeouts: {pipeline: "1h15m0s", tasks: "1h0m0s", finally: "15m0s"},
                       workspaces: [{name: "work", volumeClaimTemplate: {spec: {accessModes: ["ReadWriteOnce"], resources: {requests: {storage: "5Gi"}}}}}]
                     }}' > /tmp/pipelinerun.json
