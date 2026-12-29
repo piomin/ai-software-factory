@@ -82,7 +82,7 @@ spec:
                 {name: "repo-full-name", value: $repo},
                 {name: "pr-number", value: $n}
               ],
-              taskRunTemplate: {serviceAccountName: "pipeline"},
+              taskRunTemplate: {serviceAccountName: "pipeline", podTemplate: {automountServiceAccountToken: false}},
               timeouts: {pipeline: "2h15m0s", tasks: "2h0m0s", finally: "15m0s"},
               workspaces: [{name: "work", volumeClaimTemplate: {spec: {accessModes: ["ReadWriteOnce"], resources: {requests: {storage: "10Gi"}}}}}]
             }}' > /tmp/pipelinerun.json

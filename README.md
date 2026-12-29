@@ -634,7 +634,7 @@ release the GPUs.
 script that mints GitHub App installation tokens, three OpenCode configs (`opencode.json`,
 `opencode-plan.json`, `opencode-requirements.json`) and three Claude Code settings files
 (`claude-settings*.json`, the same model and permissions), `run-agent.sh` that starts the agent chosen by the
-`agent` parameter, three OpenShell policies (`policy-*.yaml`, section 6.10) and the requirements helpers.
+`agent` parameter, four OpenShell policies (`policy-*.yaml`, section 6.10) and the requirements helpers.
 The model, its endpoint and the **permissions** of the agent are defined here. The listing below shows the
 OpenCode part, shortened.
 
@@ -787,7 +787,7 @@ pipeline are shared `Task` resources (`tekton/task-*.yaml`), referenced with `ta
 | Task | Used for |
 |---|---|
 | `fetch-skills` | pulls and unpacks the skills artifact |
-| `verify-build` | builds and tests the result, the agent fixes a red build |
+| `verify-build` | builds and tests the result in a sandbox, the agent fixes a red build |
 | `report-failure` | comments on the issue or pull request when the run failed |
 
 The pipelines keep only what differs: the event parameters and the `prepare`, `plan`, `agent` and
@@ -1034,6 +1034,9 @@ spec:
       spec:
         pipelineRef:
           name: issue-agent
+        taskRunTemplate:
+          podTemplate:
+            automountServiceAccountToken: false      # no step calls the Kubernetes API
         timeouts:
           pipeline: 3h15m0s
           tasks: 3h0m0s
@@ -1064,7 +1067,8 @@ spec:
 ```
 
 The templates for comments and pull requests are the same with another `pipelineRef`, other
-parameters and `taskRunTemplate.serviceAccountName: pipeline`.
+parameters and `taskRunTemplate.serviceAccountName: pipeline`. All of them set
+`taskRunTemplate.podTemplate.automountServiceAccountToken: false` (section 6.8).
 
 ```bash
 oc apply -f tekton/triggerbinding-new-issue.yaml \
@@ -1290,9 +1294,11 @@ failing them. The waiting time counts against the timeout.
    implements only the checklist and its summary says, point by point, what was and was not done.
 5. **`agent`**: OpenCode implements the change against the vLLM endpoint, following the plan and
    the repository's `AGENTS.md`. It writes a short summary to `.agent-summary.md`. It has 3 hours.
-6. **`verify`** (its own task): builds and tests the result (the script is in the `verify-build` Task). If the
+6. **`verify`** (its own task): builds and tests the result in an OpenShell sandbox (the script is in the `verify-build` Task). If the
    build fails, the agent gets the end of the log and fixes the code, up to `max-fix-attempts`
-   times and within 45 minutes. The step never fails: it leaves a note with the result.
+   times and within 45 minutes. The step never fails: it leaves a note with the result. Files that the build
+   creates or changes stay in the sandbox and are not committed. When the sandbox itself fails (twice), the note
+   says that the build was not verified and the result is treated like a red build.
 7. **`publish`** (its own task): mints a fresh token, commits and pushes. The issue pipelines also open a pull
    request and enable auto-merge; `pr-comment-agent` pushes to the existing PR branch. The agent's
    summary is then posted as a comment, preceded by the verification result. If the build stays
@@ -1321,6 +1327,13 @@ failing them. The waiting time counts against the timeout.
   `bash` permission inside its pod, so keep the pods free of cluster credentials. The deny rules in the
   agent config only match command prefixes (`bash -c "git push"` goes around `git push*`); the network
   policy of an OpenShell sandbox (section 6.10) is enforced on the connection and cannot be bypassed that way.
+- **Code written by the agent never runs in a pipeline pod.** The agent and the build of `verify` both run in a sandbox.
+- **The `.git` directory never comes back from a sandbox**, only files and commits (as a git bundle), so a hook or a git
+  config planted there cannot run in `publish`, next to the GitHub App key. Embedded `.git` directories and symlinks in
+  `out/` are dropped too: a symlink to `/proc/self/environ` would be posted as the summary, with the key in it.
+- The pods of the agent pipelines get **no Kubernetes token** (`automountServiceAccountToken: false` in the
+  `podTemplate` of the runs), because the `pipeline` service account can usually read secrets of the namespace. Only
+  `pr-conflict-scan` and the CronJobs, which create PipelineRuns, have one. Set it as well when you start a run by hand.
 
 ### 6.9 Requirements agent (issues with the `requirements` label)
 
@@ -1403,10 +1416,10 @@ oc apply -f tekton/cronjob-agent-retry.yaml
 
 ### 6.10 Agent in an OpenShell sandbox
 
-The `plan`, `agent` and `analyze` steps (and the fix attempts of `verify`) do not
-run the agent in their own container. `run-agent.sh` starts an [OpenShell](https://docs.nvidia.com/openshell)
+The `plan`, `agent` and `analyze` steps (and `verify`, for the build and for the fix attempts) do not
+run the agent or its code in their own container. `run-agent.sh` starts an [OpenShell](https://docs.nvidia.com/openshell)
 sandbox from `quay.io/pminkows/<agent>:latest` with the policy of the step, uploads the repository and the
-other inputs, runs the agent there, downloads the repository and `out/` back and deletes the sandbox. The
+other inputs, runs the agent there, downloads the files, the commits (`default` profile only) and `out/` back and deletes the sandbox. The
 step container only holds the OpenShell CLI. The sandbox pod is created by the OpenShell gateway through the
 Agent Sandbox operator, runs as a non-root UID from the namespace range, with every capability dropped and the
 default seccomp profile.
@@ -1436,13 +1449,15 @@ oc apply -f agents/configmap-agent-config.yaml
 | `default` (`policy-default.yaml`) | `agent` step, fix attempts of `verify` | the model (`qwen38-flash.ai.svc.cluster.local:8000`), Maven Central, the npm registry (read only) |
 | `plan` (`policy-plan.yaml`) | `plan` steps | the model and `api.github.com`, limited to `POST /graphql` (what `gh issue comment` and `gh pr comment` use) and the repository of the run (`REPO_FULL_NAME`) |
 | `requirements` (`policy-requirements.yaml`) | `analyze` step | the model only |
+| `verify` (`policy-verify.yaml`) | the build of `verify` | Maven Central, the npm registry (read only) |
 
 Three details that are easy to get wrong. The model rule needs `allowed_ips: [172.30.0.0/16]` (the service
 network of the cluster), otherwise the in-cluster name does not resolve in the sandbox. Maven Central is allowed
 with `tls: skip`, because the JVM does not trust the CA that the sandbox proxy uses to inspect TLS (Node and `curl`
 do, so the npm registry has method rules: reads only). Binaries are listed by their real path (`readlink -f`).
 To open another host, add an `endpoints` entry with its binaries to the policy in the ConfigMap, for example
-for a private Maven repository; `openshell policy lint` checks a policy file offline.
+for a private Maven repository; `openshell policy lint` checks a policy file offline. A build tool that is not Maven or npm
+needs its hosts in both `policy-default.yaml` and `policy-verify.yaml` (Gradle: `services.gradle.org`, `plugins.gradle.org`).
 
 **Try it:** every run uses the sandbox. The log of the agent step starts with `=== OpenShell sandbox ... ===`. While a sandbox exists, `openshell sandbox list`
 and `openshell logs <name> --source sandbox` (with the CLI and a port-forward to `svc/openshell`) show it and the
@@ -1556,7 +1571,8 @@ usually means a wrong secret.
 | `publish` fails on push | App permissions (Contents write), branch protection rules, and that the branch does not already exist. |
 | Auto-merge could not be enabled | Repository setting *Allow auto-merge* and branch protection on the base branch. |
 | The pull request is a draft | `verify` could not make the build pass. The comment shows the end of the build log. Fix it by hand or comment on the pull request. |
-| `verify` runs the wrong build | Set the `verify-command` parameter of the pipeline (for example `./gradlew build`), or `skip`. |
+| `verify` runs the wrong build | Set the `verify-command` parameter of the pipeline (for example `./gradlew build`, which also needs its hosts in `policy-verify.yaml`), or `skip`. |
+| The comment says the build was not verified | The sandbox of the build failed twice: the log of the `verify` step has the reason; check the gateway (`oc -n openshell get pods`). |
 | `TaskRunValidationFailed: more than one PersistentVolumeClaim is bound` | Turn the affinity assistant off: `coschedule: disabled` in the `TektonConfig` (section 1.2). |
 | `prepare` fails with `/workspace/repo/.git: Permission denied` | A step still has `workingDir: /workspace/repo`; use `/workspace` and `cd /workspace/repo` in the script (section 6.3). |
 | The EventListener pod crash-loops with `cannot list resource "clusterinterceptors"` | Apply `tekton/clusterrolebinding-issue-agent-listener.yaml` (section 6.2). |
@@ -1613,5 +1629,5 @@ Ideas for features and architecture changes, none of them implemented yet.
   instead of assuming a single repository and a single stack.
 - **Hardening.** OIDC for the OpenShell gateway instead of the shared client certificate, the GitHub token as an
   OpenShell provider so that the plan step's agent never sees it, a `NetworkPolicy` limiting egress of the
-  pipeline pods (the sandbox already limits the agent's), `automountServiceAccountToken: false` for the agent pods, image digests instead of `:latest`,
+  pipeline pods (the sandbox already limits the agent's), image digests instead of `:latest`,
   a signed skills artifact, and secrets from External Secrets or Vault instead of `oc apply`.
