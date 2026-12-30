@@ -1407,6 +1407,9 @@ retries `<name>-r1` and `<name>-r2`, which carry the labels `agents/retry-of` an
   once any run of the chain succeeded: the failed ones before it need no retry.
 - At most `MAX_RETRIES` (2) retries per event, so three runs in total. A cancelled run is not retried, and a timed out one
   (reason `PipelineRunTimeout`) only when it is a task of a requirements issue: its agent goes on where it stopped (section 6.9.2).
+- A run whose agent **never started** does not count: the shared sandbox of its requirements issue was not ready within 10 minutes, for
+  example because no node had room. The step then ends with exit code 75, the issue gets one comment that the agent has not started
+  yet, and the run is repeated up to `MAX_NOT_STARTED` (12) times.
 - Failures older than `RETRY_WINDOW_HOURS` (6) are ignored, so a fresh install does not replay the history.
 - The retry is a copy of the `spec` of the failed run (same parameters, fresh workspaces) with a fixed name: an
   overlapping scan gets HTTP 409 instead of starting a second run. Retries go through the same `ResourceQuota` as any run.
@@ -1621,7 +1624,7 @@ usually means a wrong secret.
 | Auto-merge is off and the comment says the build verification failed | `verify` could not make the build pass. The comment shows the end of the build log. Fix it by hand or comment on the pull request. |
 | `verify` runs the wrong build | Set the `verify-command` parameter of the pipeline (for example `./gradlew build`, which also needs its hosts in `policy-verify.yaml`), or `skip`. |
 | The comment says the build was not verified | The sandbox of the build failed twice: the log of the `verify` step has the reason; check the gateway (`oc -n openshell get pods`). |
-| The agent step ends with `Sandbox eo... is not ready` | The shared sandbox of a requirements issue did not start within 10 minutes: `openshell sandbox get <name>` and the events of its pod in `openshell`; often no node has 3 CPU and 10 GiB free (section 6.9.2). |
+| The plan or agent step ends with `Sandbox eo... is not ready` and `The agent did not start` | The shared sandbox of a requirements issue did not start within 10 minutes: `openshell sandbox get <name>` and the events of its pod in `openshell`; often no node has 3 CPU and 10 GiB free (section 6.9.2). Such runs are repeated without using up a retry (section 6.9.1). |
 | `TaskRunValidationFailed: more than one PersistentVolumeClaim is bound` | Turn the affinity assistant off: `coschedule: disabled` in the `TektonConfig` (section 1.2). |
 | `prepare` fails with `/workspace/repo/.git: Permission denied` | A step still has `workingDir: /workspace/repo`; use `/workspace` and `cd /workspace/repo` in the script (section 6.3). |
 | The EventListener pod crash-loops with `cannot list resource "clusterinterceptors"` | Apply `tekton/clusterrolebinding-issue-agent-listener.yaml` (section 6.2). |

@@ -25,6 +25,7 @@ data:
     #        bash /config/run-agent.sh verify <build command>
     # verify runs no agent: it builds the code the agent wrote. Nothing comes back but the output and, when the command ran
     # to its end, its exit code in $WORKSPACE/build.rc (no file: the sandbox failed, not the build).
+    # Exit code 75 and the file $WORKSPACE/not-started: the shared sandbox did not start, so no agent ran.
     # The agents of one requirements issue share a sandbox, see "Which sandbox" below.
     # The agent always runs in an OpenShell sandbox with the network policy of the profile (policy-<profile>.yaml);
     # there is no way to run it in the step container.
@@ -41,6 +42,7 @@ data:
     esac
     AGENT="${AGENT:-opencode}"
 
+    rm -f "$WS/not-started"
     source "$CONFIG/openshell-lib.sh"
     osh_setup "$WS/bin"
 
@@ -79,7 +81,8 @@ data:
       name="$(epic_sandbox "$repo" "$epic")"
       echo "=== OpenShell sandbox $name (${AGENT}, policy ${policy}), shared by requirements issue #${epic}, directory ${box} ==="
       osh_ensure "$name" --detach --restart-policy always --from "quay.io/pminkows/${AGENT}:latest" --policy "$work/policy.yaml" \
-        --cpu "${EPIC_SANDBOX_CPU:-3}" --memory "${EPIC_SANDBOX_MEMORY:-10Gi}" -- sleep infinity
+        --cpu "${EPIC_SANDBOX_CPU:-3}" --memory "${EPIC_SANDBOX_MEMORY:-10Gi}" -- sleep infinity \
+        || { touch "$WS/not-started"; exit 75; }
       # The sandbox outlives this call, so the processes of the task must be ended here, also after a timeout. They are found by
       # their environment: the agent starts its commands in process groups of their own. busy tells the scan not to stop the sandbox.
       # shellcheck disable=SC2016

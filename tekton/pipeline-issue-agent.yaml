@@ -295,6 +295,11 @@ spec:
               echo "=== Planning ==="
               timeout 15m bash /config/run-agent.sh plan "$PLAN_PROMPT" 2>&1 | tee /workspace/plan.log \
                 || echo "agent exited with $? (timeout or error); continuing without a plan"
+              # agent-retry and report-failure know this exit code: no agent ran, so the run does not count as an attempt
+              if [ -f /workspace/not-started ]; then
+                echo "The agent did not start: the shared sandbox got no place on the cluster in time or could not start (reason above)"
+                exit 75
+              fi
               if [ -f /workspace/epic ] && [ ! -f /workspace/epic-resume ] && [ -s /workspace/out/plan.md ]; then   # a resumed run posted it before
                 gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/plan.md || echo "Could not post the plan"
               fi
@@ -350,6 +355,10 @@ spec:
               echo "=== Running ${AGENT} ==="
               timeout 3h bash /config/run-agent.sh default "$PROMPT" 2>&1 | tee /workspace/opencode.log \
                 || echo "agent exited with $? (timeout or error); continuing"
+              if [ -f /workspace/not-started ]; then   # see the plan step
+                echo "The agent did not start: the shared sandbox got no place on the cluster in time or could not start (reason above)"
+                exit 75
+              fi
 
               if [ -z "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
                 echo "No changes generated"
