@@ -123,7 +123,8 @@ spec:
 
         Last lines of the output:
         $(tail -n 150 "$LOG")"
-          timeout 15m bash /config/run-agent.sh default "$PROMPT" 2>&1 | tee -a /workspace/opencode.log \
+          # A run that stops here had a red build: a new run of the issue starts clean
+          RESUME=no timeout 15m bash /config/run-agent.sh default "$PROMPT" 2>&1 | tee -a /workspace/opencode.log \
             || echo "agent exited with $? (timeout or error); continuing"
           rm -f .agent-summary.md
         done

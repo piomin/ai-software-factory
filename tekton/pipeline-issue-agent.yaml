@@ -295,7 +295,7 @@ spec:
               echo "=== Planning ==="
               timeout 15m bash /config/run-agent.sh plan "$PLAN_PROMPT" 2>&1 | tee /workspace/plan.log \
                 || echo "agent exited with $? (timeout or error); continuing without a plan"
-              if [ -f /workspace/epic ] && [ -s /workspace/out/plan.md ]; then
+              if [ -f /workspace/epic ] && [ ! -f /workspace/epic-resume ] && [ -s /workspace/out/plan.md ]; then   # a resumed run posted it before
                 gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/plan.md || echo "Could not post the plan"
               fi
 

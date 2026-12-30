@@ -1,7 +1,8 @@
 # Every 10 minutes: starts a retry of a failed issue-agent, issue-comment-agent, pr-comment-agent or pr-conflict-agent run. No AI here, only the decision.
 # The runs of one event form a chain: the original run (fixed name from the trigger) and its retries <name>-r1, <name>-r2
 # (label agents/retry-of). Only the last run of a chain is retried, never while one of the chain is still running, never
-# once one of the chain succeeded, and at most MAX_RETRIES times. Cancelled and timed out runs are not retried, nor are
+# once one of the chain succeeded, and at most MAX_RETRIES times. Cancelled runs are not retried, timed out ones
+# only when they are tasks of a requirements issue, whose agent resumes its work (README section 6.9.2). Not retried either are
 # failures older than RETRY_WINDOW_HOURS (so a new install does not replay the history). The retry name is fixed, so an
 # overlapping scan gets HTTP 409 instead of starting a second run.
 apiVersion: batch/v1
@@ -49,10 +50,14 @@ spec:
 
                 cat > /tmp/decide.jq <<'JQ'
                 # Input: PipelineRunList. Output: one PipelineRun per line to create (the retry of the last failed run of a chain).
+                # A task of a requirements issue: its agent goes on where the timeout stopped it (run-agent.sh)
+                def resumable: .spec.pipelineRef.name == "issue-agent"
+                  and any(.spec.params[]?; .name == "issue-body" and (.value | tostring | test("<!-- requirements:[0-9]+:[a-z0-9-]+ -->")));
                 def state: (.status.conditions // [] | map(select(.type == "Succeeded")) | first) as $c
                   | if $c == null or $c.status == "Unknown" then "running"
                     elif $c.status == "True" then "succeeded"
                     elif $c.reason == "Failed" then "failed"
+                    elif $c.reason == "PipelineRunTimeout" and resumable then "failed"
                     else "other" end;
                 [.items[]
                   | select(.spec.pipelineRef.name | IN("issue-agent", "issue-comment-agent", "pr-comment-agent", "pr-conflict-agent"))

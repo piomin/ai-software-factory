@@ -93,10 +93,43 @@ data:
       leave='if [ "$2" = true ]; then rm -rf "$1/repo" "$1/commits" "$1/tmp"; fi; rm -f "$1/busy"'
       trap '{ end_task; sbx --timeout 60 -- sh -c "$leave" sh "$box" "$taken"; } >/dev/null 2>&1 || true' EXIT
       end_task >/dev/null 2>&1 || true   # left by a pod that was killed
-      # The first call of a run starts clean (a retry must not inherit a failed attempt), the later ones continue its session
+      # The first call of a run starts clean (a retry must not inherit a failed attempt), the later ones continue its session.
+      # Exception: the implementation of an earlier run was interrupted (timeout, killed pod, stopped sandbox). Then its file
+      # running is still there, and this run goes on with its files and session. RESUME=no: a call that is never resumed (verify).
       fresh=false; [ -f "$WS/epic-session" ] || fresh=true
-      sbx -- sh -c 'mkdir -p "$1" /sandbox/epic/notes && : > "$1/busy" && if [ "$2" = true ]; then rm -rf "$1/home"; fi
-        rm -rf "$1/repo" "$1/out" "$1/commits" && mkdir -p "$1/home" "$1/tmp"' sh "$box" "$fresh"
+      resume=false
+      if [ "$fresh" = true ] && [ "${RESUME:-yes}" = yes ] && [ "$profile" != requirements ] \
+        && sbx -- sh -c '[ -f "$1/running" ] && [ -d "$1/home" ] && { [ -f "$1/prepared" ] || [ -f "$1/resume.patch" ]; }' sh "$box" 2>/dev/null; then
+        resume=true; fresh=false
+      fi
+      sbx -- sh -c 'mkdir -p "$1" /sandbox/epic/notes && : > "$1/busy"' sh "$box"
+      if [ "$resume" = true ] && [ "$profile" = plan ]; then
+        # Nothing to plan: the plan of the interrupted run still holds, the agent step goes on from there
+        echo "=== The earlier run was interrupted: keeping its plan ==="
+        if openshell sandbox download "$name" "$box/out" "$work/out" >/dev/null 2>&1 && [ -f "$work/out/plan.md" ] && [ ! -L "$work/out/plan.md" ]; then
+          mkdir -p "$WS/out" && cp "$work/out/plan.md" "$WS/out/plan.md"
+        fi
+        touch "$WS/epic-resume"
+        exit 0
+      fi
+      if [ "$resume" = true ]; then
+        echo "=== The earlier run was interrupted: continuing its files and session ==="
+        # Its changes against the commit it started from, commits included, as a patch for the new clone: the base branch may have
+        # moved. Without prepared an earlier resume was interrupted before it applied the patch, which is then still the right one.
+        if ! sbx -- sh -c 'export HOME="$1/home" '"$git_vars"'; cd "$1" || exit 1
+            if [ -f prepared ]; then
+              base="$(cat base)" && cd repo && export GIT_INDEX_FILE="$1/resume.index" && rm -f "$1/resume.index" "$1/resume.index.lock" \
+                && git read-tree "$base" && git add -A -- . ":(exclude)**/target/**" \
+                && git diff --cached --binary "$base" -- . ":(exclude)**/target/**" > "$1/resume.patch.tmp" \
+                && mv "$1/resume.patch.tmp" "$1/resume.patch" && rm -f "$1/prepared" "$1/resume.index" || exit 1
+            fi' sh "$box"; then
+          echo "The files of the earlier run cannot be used, starting clean" >&2
+          resume=false; fresh=true
+        fi
+      fi
+      sbx -- sh -c 'if [ "$2" = true ]; then rm -rf "$1/home" "$1/out"; fi
+        if [ "$3" = false ]; then rm -rf "$1/running" "$1/resume.patch" "$1/out"; fi
+        rm -rf "$1/prepared" "$1/ended" "$1/repo" "$1/commits" && mkdir -p "$1/home" "$1/tmp"' sh "$box" "$fresh" "$resume"
       # Shared by the tasks: downloaded Maven artifacts (with file locks; what a task installs itself goes to a directory of
       # its own, the modules of two branches have the same version) and the npm cache. user.home: see the verify profile
       mvn="-Duser.home=/sandbox -Dmaven.repo.local=/sandbox/.m2/repository -Daether.syncContext.named.factory=file-lock -Daether.syncContext.named.nameMapper=file-gav -Daether.enhancedLocalRepository.split=true -Daether.enhancedLocalRepository.localPrefix=installed/$task"
@@ -111,11 +144,30 @@ data:
       fi
     fi
 
+    if [ -n "$epic" ] && [ "$resume" = true ]; then
+      prompt="You already worked on this task and were interrupted. Continue where you stopped, do not start over. The repository is a new clone of the current base branch with your earlier changes applied as uncommitted changes. Look at git status and git diff first. Resolve conflict markers if there are any. If your changes are missing, take them from ${box}/resume.patch. Files you read before may have changed. The task was:
+
+    $prompt"
+    fi
+
     # The sandbox has no /workspace: paths in the prompt are mapped to the working area
     printf '%s' "$prompt" | sed "s#${WS}/#${box}/#g" > "$work/prompt.txt"
     sbx -- mkdir -p "$box/out" "$box_home/.config"
     up "$work/prompt.txt" "$box/prompt.txt"
     [ -d "$WS/repo" ] && up "$WS/repo" "$box"
+    if [ -n "$epic" ] && [ "$profile" = default ] && [ "${RESUME:-yes}" = yes ]; then
+      if [ "$resume" = true ]; then
+        # Changes that collide with newer ones in the base branch leave conflict markers; when nothing fits, the patch stays for the agent
+        sbx --workdir "$box/repo" -- sh -c 'export HOME="$1/home" '"$git_vars"'
+          if [ -s "$1/resume.patch" ]; then
+            git update-index -q --refresh || true   # the upload changed the times of the files
+            git apply --3way --whitespace=nowarn "$1/resume.patch" || echo "The changes of the earlier run did not apply cleanly"
+            git reset -q
+          fi' sh "$box" || true
+      fi
+      # From here on an end without a result counts as interrupted
+      sbx -- sh -c 'echo "$2" > "$1/base" && : > "$1/running" && : > "$1/prepared"' sh "$box" "$(git -C "$WS/repo" rev-parse HEAD)"
+    fi
 
     if [ "$profile" = verify ]; then
       # user.home: the JVM takes it from /etc/passwd, where the UID of the sandbox may have a read-only home or none
@@ -153,6 +205,9 @@ data:
       run='export GH_TOKEN="$(cat /sandbox/.gh-token)"; '"$run"
     fi
 
+    # ended: the agent came to its own end. It is missing after a timeout or when the sandbox went down, and not written when the
+    # agent was killed (128 and more, for example out of memory)
+    if [ -n "$epic" ]; then run="($run); rc=\$?; if [ \$rc -lt 128 ]; then : > $box/ended; fi; exit \$rc"; fi
     rc=0
     sbx --workdir "$box/repo" --timeout 0 -- sh -c \
       "$git_env$run" || rc=$?
@@ -198,7 +253,10 @@ data:
     if [ "$merging" = false ] && git -C "$WS/repo" rev-parse -q --verify MERGE_HEAD >/dev/null; then
       git -C "$WS/repo" reset -q
     fi
-    taken=true
+    if [ -n "$epic" ]; then
+      # The result is out. Only a run whose agent did not come to its end may be resumed
+      if sbx -- sh -c '[ -f "$1/ended" ] && rm -f "$1/running" "$1/prepared" "$1/resume.patch"' sh "$box"; then taken=true; fi
+    fi
     exit "$rc"
   # OpenShell helpers of run-agent.sh and the requirements scan. Source it.
   openshell-lib.sh: |
