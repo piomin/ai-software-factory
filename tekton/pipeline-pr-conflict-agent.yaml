@@ -224,6 +224,11 @@ spec:
               echo "=== Running ${AGENT} ==="
               timeout 1h bash /config/run-agent.sh default "$PROMPT" 2>&1 | tee /workspace/opencode.log \
                 || echo "agent exited with $? (timeout or error); continuing"
+              # agent-retry and report-failure know this exit code: no agent ran, so the run does not count as an attempt
+              if [ -f /workspace/not-started ]; then
+                echo "The agent did not start: its sandbox got no place on the cluster in time or could not start (reason above)"
+                exit 75
+              fi
 
               # Only sources: never commit build output or the agent summary
               if [ -f .agent-summary.md ]; then mv .agent-summary.md /workspace/out/summary.md; fi
@@ -327,6 +332,14 @@ spec:
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
 
+              # The pull request may have been merged, closed or pushed to since the run started: a push would then bring a deleted
+              # branch back or be rejected
+              PR="$(gh api "repos/${REPO_FULL_NAME}/pulls/${PR_NUMBER}")"
+              if [ "$(jq -r .state <<<"$PR")" != open ] || [ "$(jq -r .head.sha <<<"$PR")" != "$(cat /workspace/base-sha)" ]; then
+                echo "The pull request is not open anymore or got new commits; nothing is pushed"
+                exit 0
+              fi
+
               # A conflicted file that still has markers was left on purpose (or by mistake): not safe to push
               UNRESOLVED=""
               while read -r f; do
@@ -378,6 +391,9 @@ spec:
             - Failed
       taskRef:
         name: report-failure
+      workspaces:
+        - name: work
+          workspace: work
       params:
         - name: repo-full-name
           value: $(params.repo-full-name)

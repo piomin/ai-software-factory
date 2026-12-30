@@ -1407,8 +1407,8 @@ retries `<name>-r1` and `<name>-r2`, which carry the labels `agents/retry-of` an
   once any run of the chain succeeded: the failed ones before it need no retry.
 - At most `MAX_RETRIES` (2) retries per event, so three runs in total. A cancelled run is not retried, and a timed out one
   (reason `PipelineRunTimeout`) only when it is a task of a requirements issue: its agent goes on where it stopped (section 6.9.2).
-- A run whose agent **never started** does not count: the shared sandbox of its requirements issue was not ready within 10 minutes, for
-  example because no node had room. The step then ends with exit code 75, the issue gets one comment that the agent has not started
+- An `issue-agent` or `pr-conflict-agent` run whose agent **never started** does not count: its sandbox was not ready in time (10 minutes for the shared sandbox of a requirements
+  issue, 5 minutes for any other), for example because no node had room. The step then ends with exit code 75, the issue or pull request gets one comment that the agent has not started
   yet, and the run is repeated up to `MAX_NOT_STARTED` (12) times.
 - Failures older than `RETRY_WINDOW_HOURS` (6) are ignored, so a fresh install does not replay the history.
 - The retry is a copy of the `spec` of the failed run (same parameters, fresh workspaces) with a fixed name: an
@@ -1538,10 +1538,13 @@ factory looks for it on the events that can cause one. There is no polling.
    every 10 seconds for up to 2 minutes;
 2. skips pull requests that are closed, come from a fork or have an untrusted author;
 3. starts a `pr-conflict-agent` PipelineRun for every pull request with `mergeable == false`. Its name is
-   `pr-conflict-<pr>-<base sha7>-<head sha7>`, so the same state never starts a second run (HTTP 409 is "already started").
+   `pr-conflict-<pr>-<base sha7>-<head sha7>`, so the same state never starts a second run (HTTP 409 is "already started");
+4. starts nothing while a run for the same head commit of the pull request is still at work, so several merges in a row do not put one agent
+   per merge on the same conflict. When that run pushes, the `synchronize` event starts the check again, and a conflict with
+   a newer base branch gets its own run then.
 
 The scan creates PipelineRuns through the Kubernetes API, so the template runs it with the service account
-`pr-conflict-scheduler` (Role: `create` and `get` on `pipelineruns`).
+`pr-conflict-scheduler` (Role: `create`, `get` and `list` on `pipelineruns`).
 
 `pr-conflict-agent` (`prepare`, `agent`, `verify`, `publish`, `finally: report-failure`) resolves one pull request:
 
@@ -1553,7 +1556,8 @@ The scan creates PipelineRuns through the Kubernetes API, so the template runs i
 - `verify` is the shared `verify-build` task, run on the merge result.
 - `publish` pushes **only** when no conflict marker is left and the build is green: it commits the merge (two parents, no
   force-push), pushes the branch and posts the table on the pull request. Otherwise it runs `git merge --abort`, pushes
-  nothing and comments with the unresolved files or the build result.
+  nothing and comments with the unresolved files or the build result. A pull request that was merged, closed or pushed to in the
+  meantime is left alone.
 
 A push by the agent starts a `synchronize` event and so one more check, which finds no conflict and stops. A failed run is
 reported by `report-failure` and retried by `agent-retry` (section 6.9.1). A merge made outside a pull request (a direct push
