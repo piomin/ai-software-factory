@@ -1421,7 +1421,7 @@ oc apply -f tekton/cronjob-agent-retry.yaml
 ### 6.9.2 One sandbox per requirements issue
 
 ![One persistent sandbox and one volume per requirements issue](docs/images/epic-sandbox.svg)
-*The life of the sandbox in seven steps (the picture is animated): start, work, cut off, continue, sleep, next task, Epic closed.*
+*Two requirements issues, each with its own pipelines, agents, sandbox and volume (the picture is animated). The steps show the life of the sandbox of Epic #100: start, work, cut off, continue, sleep, next task, Epic closed.*
 
 The agents of one requirements issue (an Epic) work in **one persistent sandbox**: the analysis, and up to `max-open` (3) task
 issues at the same time. The first run creates it, every later run finds it by its fixed name (`eo<hash of the repository>-<issue>`
