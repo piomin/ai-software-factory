@@ -188,8 +188,11 @@ Use **HCP**, not classic: an HCP machine pool lives in exactly one subnet, so on
    default workers. `rosa create network --help` creates one from a template, or reuse a VPC. Subnets added after cluster creation need the tag
    `kubernetes.io/cluster/<infra-id>=shared`; private subnets carry `kubernetes.io/role/internal-elb`.
 2. **Roles and OIDC** (reuse when they exist): `rosa create account-roles --hosted-cp --mode auto`, `rosa create oidc-config --mode auto`.
-3. **Cluster:** `rosa create cluster --cluster-name <name> --sts --hosted-cp --region <r> --subnet-ids <ids> --oidc-config-id <id> --operator-roles-prefix <p> --billing-account <acct> --compute-machine-type m5.xlarge --replicas 2`.
-   HCP needs at least 2 workers in the default pool; Tekton and the listener run there, the GPU node is an addition. Watch with `rosa logs install -c <name> --watch`.
+3. **Cluster:** `rosa create cluster --cluster-name <name> --sts --hosted-cp --region <r> --subnet-ids <ids> --oidc-config-id <id> --operator-roles-prefix <p> --billing-account <acct> --compute-machine-type m5.2xlarge --replicas 2`.
+   HCP needs at least 2 workers in the default pool; Tekton and the listener run there, the GPU node is an addition.
+   Not `m5.xlarge`: the shared sandbox of a requirements issue (3 CPU, 10 GiB) does not fit next to the cluster's own pods there (README section 6.9.2).
+   For several requirements issues at a time add nodes in the zone that holds the sandbox volumes, for example
+   `rosa create machinepool -c <name> --name workers-l --instance-type m5.2xlarge --replicas 2 --subnet <private subnet of that zone>`. Watch with `rosa logs install -c <name> --watch`.
 4. **Admin:** `rosa create admin -c <name>` prints a one-time password; show it to the user, do not store it. Then `oc login <api-url> --username cluster-admin`.
 
 Done when `rosa describe cluster -c <name>` says `ready` and `oc get nodes` works.
@@ -365,6 +368,7 @@ The first real signal is the pool: if no node after about 5 minutes, check Cloud
 |---|---|
 | `rosa create cluster` complains about roles or OIDC | create or reuse account roles and an OIDC config (Phase 2.2) |
 | Node never appears (pool stays 0/1), CloudTrail `InsufficientInstanceCapacity` | no g7e capacity in that AZ: switch pools (Phase 3.4) |
+| Sandbox pod `default--eo...` in `openshell` stays `Pending` with `Insufficient cpu` | The workers are too small or full: add `m5.2xlarge` nodes in the zone of its volume (Phase 2, step 3) |
 | Machine event about vCPU limit | GPU quota too low in the region: request an increase (Phase 1) |
 | GPU node `Ready` but no `nvidia.com/gpu` | NFD label missing or the `ClusterPolicy` not ready: `oc get pods -n nvidia-gpu-operator`; check the driver pod logs (open kernel modules for Blackwell) |
 | Model pod `Pending` | taint not on the node, or `nvidia.com/gpu` not allocatable, or both deployments scaled up (4 GPUs needed) |

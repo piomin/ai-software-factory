@@ -1456,7 +1456,10 @@ for OpenCode, `ec...` for Claude Code). It uses the persistent storage of Agent 
 - **Policy.** OpenShell has one policy per sandbox, here `policy-default.yaml`: the model, Maven Central and npm. So the analysis can
   reach more than before, and the `plan` agent less: it has no GitHub token, the pipeline step posts the plan. A changed policy,
   image or size applies to new sandboxes only; `openshell sandbox delete <name>` replaces one (its notes are lost).
-- **Size.** 3 CPU and 10 GiB for all agents together, because the pod must fit on one node (`m5.xlarge` has 4 CPU and 16 GiB). With larger
+- **Size.** 3 CPU and 10 GiB for all agents together, because the pod must fit on one node. That is an
+  `m5.2xlarge` (8 CPU, 32 GiB) or larger: on `m5.xlarge` (4 CPU, 16 GiB) the pods of the cluster itself leave less than 3 CPU free, and the
+  sandbox stays `Pending`. One `m5.2xlarge` holds two sandboxes and little else, so two Epics with their pipelines and builds need two
+  of them. The volume is tied to its availability zone, so a stopped sandbox can only start again in the same zone. With larger
   nodes set `EPIC_SANDBOX_CPU` and `EPIC_SANDBOX_MEMORY` in the steps that run the agent (or the defaults in `run-agent.sh`). The
   volume has the default size of the OpenShell chart (`server.workspaceDefaultStorageSize`), it cannot be changed later.
   The clone of a task is deleted when its result has been copied out, that of an interrupted run stays for the next one.
