@@ -25,7 +25,8 @@ data:
     #        bash /config/run-agent.sh verify <build command>
     # verify runs no agent: it builds the code the agent wrote. Nothing comes back but the output and, when the command ran
     # to its end, its exit code in $WORKSPACE/build.rc (no file: the sandbox failed, not the build).
-    # Exit code 75 and the file $WORKSPACE/not-started: the shared sandbox did not start, so no agent ran.
+    # Exit code 75 and the file $WORKSPACE/not-started: the sandbox did not start, so no agent ran.
+    # $WORKSPACE/sandboxes: the names of the disposable sandboxes. A killed step cannot delete its own, see pr-conflict-agent.
     # The agents of one requirements issue share a sandbox, see "Which sandbox" below.
     # The agent always runs in an OpenShell sandbox with the network policy of the profile (policy-<profile>.yaml);
     # there is no way to run it in the step container.
@@ -73,8 +74,12 @@ data:
       name="a${profile:0:1}-$(printf '%x' "$(date +%s)")-${RANDOM}"   # at most 19 characters
       trap 'openshell sandbox delete "$name" >/dev/null 2>&1 || true' EXIT
       echo "=== OpenShell sandbox $name (${AGENT}, policy ${policy}) ==="
-      openshell sandbox create --name "$name" --detach --from "quay.io/pminkows/${AGENT}:latest" --policy "$work/policy.yaml" \
-        --cpu "${SANDBOX_CPU:-2}" --memory "${SANDBOX_MEMORY:-4Gi}" -- sleep infinity >/dev/null
+      echo "$name" >> "$WS/sandboxes"
+      if ! openshell sandbox create --name "$name" --detach --from "quay.io/pminkows/${AGENT}:latest" --policy "$work/policy.yaml" \
+        --cpu "${SANDBOX_CPU:-2}" --memory "${SANDBOX_MEMORY:-4Gi}" -- sleep infinity >/dev/null; then
+        [ "$profile" != verify ] || exit 1   # verify-build has its own answer to a sandbox that failed
+        touch "$WS/not-started"; exit 75
+      fi
       git_env="export HOME=$box_home $git_vars; "
     else
       box="/sandbox/tasks/$task"; box_home="$box/home"

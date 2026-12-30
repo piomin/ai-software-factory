@@ -7,8 +7,9 @@ spec:
   description: >-
     Checks whether a pull request, or every open pull request of a base branch, has merge conflicts and starts a
     pr-conflict-agent PipelineRun for each one that has. No AI here, only the decision. The PipelineRun name is built from
-    the PR number and the heads of the base and PR branches, so the same state never starts a second run. Needs a service
-    account that may create PipelineRuns (pr-conflict-scheduler).
+    the PR number and the heads of the base and PR branches, so the same state never starts a second run. A run for an older
+    state of the same pull request, or for one that is not open anymore, is cancelled. Needs a service account that may create,
+    list and patch PipelineRuns (pr-conflict-scheduler).
   params:
     - name: repo-full-name
       type: string
@@ -69,6 +70,32 @@ spec:
         sa=/var/run/secrets/kubernetes.io/serviceaccount
         api=https://kubernetes.default.svc/apis/tekton.dev/v1/namespaces/agents/pipelineruns
 
+        # Prints "<pr number> <name>" of the pr-conflict-agent runs of this repository that are still running
+        running_runs() {
+          curl -sf --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" "$api" \
+            | jq -r --arg repo "$REPO_FULL_NAME" '.items[]
+                | select(.spec.pipelineRef.name == "pr-conflict-agent" and (.spec.status // "") == "")
+                | select(all(.status.conditions[]?; .type != "Succeeded" or .status == "Unknown"))
+                | (.spec.params | map({(.name): .value}) | add) as $p
+                | select($p["repo-full-name"] == $repo) | "\($p["pr-number"]) \(.metadata.name)"'
+        }
+
+        # RunFinally: the finally tasks of the run delete its sandbox
+        cancel_run() {
+          curl -sf -o /dev/null --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" \
+            -H 'Content-Type: application/merge-patch+json' -X PATCH "$api/$2" -d '{"spec":{"status":"CancelledRunFinally"}}' \
+            && echo "#$1: cancelled $2 ($3)" || echo "#$1: could not cancel $2" >&2
+        }
+
+        # Cancels the runs of pull request $1 for another state than $2 (a run name; its retries -r1, -r2 stay)
+        cancel_older() {
+          local n name
+          while read -r n name; do
+            [ "$n" = "$1" ] || continue
+            case "$name" in "$2"|"$2"-r*) ;; *) cancel_run "$n" "$name" "replaced by $2" ;; esac
+          done < <(running_runs)
+        }
+
         start_run() {
           local n="$1" base="$2" head="$3" name code
           name="pr-conflict-${n}-${base:0:7}-${head:0:7}"
@@ -90,8 +117,8 @@ spec:
             -H "Authorization: Bearer $(cat "$sa/token")" -H 'Content-Type: application/json' \
             -X POST "$api" --data-binary @/tmp/pipelinerun.json)"
           case "$code" in
-            201) echo "#${n}: started $name" ;;
-            409) echo "#${n}: already started $name" ;;
+            201) echo "#${n}: started $name"; cancel_older "$n" "$name" ;;
+            409) echo "#${n}: already started $name"; cancel_older "$n" "$name" ;;
             *) echo "#${n}: could not start $name (HTTP $code): $(jq -r '.message // .' /tmp/response.json)" >&2; return 1 ;;
           esac
         }
@@ -129,4 +156,10 @@ spec:
         for n in $numbers; do
           check_pr "$n" || { echo "#${n}: check failed" >&2; failed=1; }
         done
+        # Runs of pull requests that were merged or closed in the meantime
+        while read -r n name; do
+          [ -n "$n" ] || continue
+          [ "$(gh api "repos/${REPO_FULL_NAME}/pulls/${n}" --jq .state)" = closed ] || continue
+          cancel_run "$n" "$name" "the pull request is not open"
+        done < <(running_runs)
         exit "$failed"
