@@ -8,7 +8,8 @@ spec:
     Builds and tests the repository in the work workspace after the agent step, in an OpenShell sandbox because the
     agent wrote the code and the build runs it. When the build fails, the agent gets
     the log and fixes it (the script in the verify step). Never fails: the result is left in
-    /workspace/out/verify-note.md and, when the build stays red, /workspace/out/verify-failed.
+    /workspace/out/verify-note.md, /workspace/out/verify-failed when the build stays red or could not run, and
+    /workspace/out/verify-not-run when it could not run.
   params:
     - name: verify-command
       type: string
@@ -63,7 +64,8 @@ spec:
           value: /openshell-tls
       # Build and test the working tree after the agent step, in a sandbox (never here: this step only starts it). When the build fails, the agent gets the log and fixes it
       # (up to MAX_FIX_ATTEMPTS times, within VERIFY_BUDGET_MINUTES). It never fails the step: the outcome is written to
-      # /workspace/out/verify-note.md (always) and /workspace/out/verify-failed (only when the build stays red).
+      # /workspace/out/verify-note.md (always), /workspace/out/verify-failed (the build stays red or could not run) and
+      # /workspace/out/verify-not-run (it could not run: the sandbox failed twice).
       script: |
         #!/usr/bin/env bash
         set -uo pipefail
@@ -75,7 +77,7 @@ spec:
         LOG=/workspace/verify.log
         MAX_FIX_ATTEMPTS="${MAX_FIX_ATTEMPTS:-3}"
         BUDGET_MINUTES="${VERIFY_BUDGET_MINUTES:-45}"
-        rm -f "$OUT/verify-note.md" "$OUT/verify-failed"
+        rm -f "$OUT/verify-note.md" "$OUT/verify-failed" "$OUT/verify-not-run"
 
         if [ -f /workspace/skip ]; then echo "Nothing to do"; exit 0; fi
         # base-sha (written by pr-comment-agent) is the commit the agent started from: commits the agent made itself count as changes
@@ -123,7 +125,8 @@ spec:
 
         Last lines of the output:
         $(tail -n 150 "$LOG")"
-          timeout 15m bash /config/run-agent.sh default "$PROMPT" 2>&1 | tee -a /workspace/opencode.log \
+          # A run that stops here had a red build: a new run of the issue starts clean
+          RESUME=no timeout 15m bash /config/run-agent.sh default "$PROMPT" 2>&1 | tee -a /workspace/opencode.log \
             || echo "agent exited with $? (timeout or error); continuing"
           rm -f .agent-summary.md
         done
@@ -139,3 +142,4 @@ spec:
           printf '```\n\n</details>\n'
         } > "$OUT/verify-note.md"
         cp "$OUT/verify-note.md" "$OUT/verify-failed"
+        if [ "$sandbox_failed" = true ]; then touch "$OUT/verify-not-run"; fi

@@ -193,6 +193,8 @@ spec:
                     key: private-key.pem
               - name: REPO_URL
                 value: $(params.repo-url)
+              - name: REPO_FULL_NAME
+                value: $(params.repo-full-name)
               - name: ISSUE_NUMBER
                 value: $(params.issue)
               - name: ISSUE_TITLE
@@ -219,6 +221,12 @@ spec:
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
               gh auth setup-git
+
+              # A task of an open requirements issue runs in the shared sandbox of that issue (run-agent.sh reads this file)
+              source /config/requirements-lib.sh
+              EPIC="$(req_epic "$ISSUE_NUMBER")"
+              if [[ "$EPIC" =~ ^[0-9]+$ ]]; then echo "$EPIC issue-$ISSUE_NUMBER $REPO_FULL_NAME" > /workspace/epic; fi
+
               # Short-lived token (1h) handed to the plan step; the GitHub App key stays in this step
               ( umask 077; printf '%s' "$GH_TOKEN" > /workspace/gh-token )
 
@@ -272,17 +280,29 @@ spec:
               export GH_TOKEN
               rm -f /workspace/gh-token
 
+              # In the shared sandbox of a requirements issue the agent has no GitHub access: this step posts the plan
+              POST="2. Post it as a comment on the issue with: gh issue comment ${ISSUE_NUMBER} --repo ${REPO_FULL_NAME} --body-file /workspace/out/plan.md
+              This is the only gh command you may run."
+              if [ -f /workspace/epic ]; then POST="2. The pipeline posts it on the issue. Do not run gh."; fi
+
               PLAN_PROMPT="Analyze this repository and write an implementation plan for the GitHub issue below. Do not implement anything yet.
 
               1. Write the plan to /workspace/out/plan.md. The first line is '### Implementation plan', followed by a GitHub markdown checklist: one '- [ ] ' line per concrete step, in the order you will carry the steps out (code changes, tests, build verification), 3 to 10 lines, no other text.
-              2. Post it as a comment on the issue with: gh issue comment ${ISSUE_NUMBER} --repo ${REPO_FULL_NAME} --body-file /workspace/out/plan.md
-              This is the only gh command you may run. Do not modify any file in the repository and do not write .agent-summary.md.
+              ${POST} Do not modify any file in the repository and do not write .agent-summary.md.
 
               $(cat /workspace/issue.txt)"
 
               echo "=== Planning ==="
               timeout 15m bash /config/run-agent.sh plan "$PLAN_PROMPT" 2>&1 | tee /workspace/plan.log \
                 || echo "agent exited with $? (timeout or error); continuing without a plan"
+              # agent-retry and report-failure know this exit code: no agent ran, so the run does not count as an attempt
+              if [ -f /workspace/not-started ]; then
+                echo "The agent did not start: the shared sandbox got no place on the cluster in time or could not start (reason above)"
+                exit 75
+              fi
+              if [ -f /workspace/epic ] && [ ! -f /workspace/epic-resume ] && [ -s /workspace/out/plan.md ]; then   # a resumed run posted it before
+                gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/plan.md || echo "Could not post the plan"
+              fi
 
               # Planning must not leave changes behind
               git reset -q --hard
@@ -335,6 +355,10 @@ spec:
               echo "=== Running ${AGENT} ==="
               timeout 3h bash /config/run-agent.sh default "$PROMPT" 2>&1 | tee /workspace/opencode.log \
                 || echo "agent exited with $? (timeout or error); continuing"
+              if [ -f /workspace/not-started ]; then   # see the plan step
+                echo "The agent did not start: the shared sandbox got no place on the cluster in time or could not start (reason above)"
+                exit 75
+              fi
 
               if [ -z "$(git status --porcelain -uall -- . ':(exclude)**/target/**')" ]; then
                 echo "No changes generated"
@@ -441,9 +465,10 @@ spec:
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
 
-              # A build that stays red after the fix attempts opens a draft pull request
-              DRAFT_FLAG=""
-              if [ -f /workspace/out/verify-failed ]; then DRAFT_FLAG="--draft"; fi
+              # Only a build that ran and stayed red keeps auto-merge off. A build that could not run says nothing about the code:
+              # the checks of the repository decide then
+              BUILD_RED=false
+              if [ -f /workspace/out/verify-failed ] && [ ! -f /workspace/out/verify-not-run ]; then BUILD_RED=true; fi
               # Result of the verify step goes in front of the reply
               if [ -s /workspace/out/verify-note.md ]; then
                 { cat /workspace/out/verify-note.md; echo; cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.full.md
@@ -458,14 +483,13 @@ spec:
                 --repo "$REPO_FULL_NAME" \
                 --base "$BASE_BRANCH" \
                 --head "$BRANCH" \
-                $DRAFT_FLAG \
                 --title "AI: implement issue #${ISSUE_NUMBER}" \
                 --body "Closes #${ISSUE_NUMBER}")"
               echo "Created PR: $PR_URL"
 
               # Merge automatically once branch protection is satisfied (required review and checks); never fails the pipeline
-              if [ -n "$DRAFT_FLAG" ]; then
-                echo "draft pull request (build verification failed); auto-merge not enabled"
+              if [ "$BUILD_RED" = true ]; then
+                echo "build verification failed; auto-merge not enabled"
               elif gh pr merge "$PR_URL" --auto --merge; then
                 echo "auto-merge enabled (merges once the required review and checks pass)"
               else

@@ -133,6 +133,9 @@ spec:
               export GH_TOKEN
               gh auth setup-git
 
+              # The analysis runs in the sandbox that the tasks of this issue will share (run-agent.sh reads this file)
+              echo "$ISSUE_NUMBER analysis $REPO_FULL_NAME" > /workspace/epic
+
               issue="$(gh issue view "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --json title,body)"
               title="$(jq -r .title <<<"$issue")"
               body="$(jq -r '.body // ""' <<<"$issue")"

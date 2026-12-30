@@ -78,5 +78,21 @@ spec:
         printf ':x: **The agent run failed.** %s\n\nPipeline run `%s` in namespace `%s`. Logs: `tkn pipelinerun logs %s -n %s`\n\nUsual causes: the model endpoint was not available, the run hit its timeout, or the agent produced no changes. %s\n' \
           "$WHAT" "$PIPELINERUN" "$PIPELINERUN_NAMESPACE" "$PIPELINERUN" "$PIPELINERUN_NAMESPACE" "$RETRY_HINT" > /tmp/failure.md
 
+        # No agent ran (exit code 75, see run-agent.sh): say that instead. Read with the service account of the run; when it may not
+        # read TaskRuns, the general text above stays
+        sa=/var/run/secrets/kubernetes.io/serviceaccount
+        if curl -sf -m 20 --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token" 2>/dev/null)" --get \
+            --data-urlencode "labelSelector=tekton.dev/pipelineRun=$PIPELINERUN" \
+            "https://kubernetes.default.svc/apis/tekton.dev/v1/namespaces/$PIPELINERUN_NAMESPACE/taskruns" 2>/dev/null \
+            | jq -e 'any(.items[].status.steps[]?; .terminated.exitCode == 75)' >/dev/null 2>&1; then
+          title=':hourglass: **The agent has not started yet.**'
+          # One comment for a series of such runs
+          if [ "$TARGET" != "pr" ] && gh issue view "$NUMBER" --repo "$REPO_FULL_NAME" --json comments --jq '.comments[-1].body' 2>/dev/null | grep -qF "$title"; then
+            echo "The issue already says that the agent has not started"; exit 0
+          fi
+          printf '%s The sandbox of its requirements issue could not start in time, usually because no node had enough free CPU or memory. The run is repeated automatically and this does not use up a retry.\n\nPipeline run `%s` in namespace `%s`. The events of the sandbox pod in namespace `openshell` have the reason.\n' \
+            "$title" "$PIPELINERUN" "$PIPELINERUN_NAMESPACE" > /tmp/failure.md
+        fi
+
         if [ "$TARGET" = "pr" ]; then comment=(gh pr comment); else comment=(gh issue comment); fi
         "${comment[@]}" "$NUMBER" --repo "$REPO_FULL_NAME" --body-file /tmp/failure.md || echo "Could not post the failure comment"

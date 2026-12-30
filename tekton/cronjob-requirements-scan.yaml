@@ -24,6 +24,10 @@ spec:
             - name: config
               configMap:
                 name: agent-config
+            - name: openshell-tls
+              secret:
+                secretName: openshell-client-tls
+                optional: true
           containers:
             - name: scan
               image: quay.io/pminkows/opencode:latest
@@ -31,7 +35,12 @@ spec:
                 - name: config
                   mountPath: /config
                   readOnly: true
+                - name: openshell-tls
+                  mountPath: /openshell-tls
+                  readOnly: true
               env:
+                - name: OPENSHELL_TLS_DIR
+                  value: /openshell-tls
                 - name: GITHUB_APP_ID
                   valueFrom:
                     secretKeyRef:
@@ -157,6 +166,34 @@ spec:
                   start_run "$repo" "$base" "$n" "$mode" "$(printf '%s|%s|%s|%s|%s' "$mode" "$hash" "$pending" "$created" "$closed_count" | sha256sum | cut -c1-8)"
                 }
 
+                # The shared sandboxes of repository $1: deletes those of closed requirements issues, with their volume, and stops
+                # the idle ones. A stopped sandbox keeps its volume and uses no CPU or memory; the next run starts it again.
+                tidy_sandboxes() {
+                  local repo="$1" list name n state busy
+                  list="$(openshell sandbox list -o json </dev/null)" || return 1
+                  # By name, wherever it stands in the JSON. Both agents, see epic_sandbox
+                  while read -r name; do
+                    [ -n "$name" ] || continue
+                    n="${name##*-}"
+                    state="$(gh issue view "$n" --repo "$repo" --json state --jq .state </dev/null)" || continue
+                    if [ "$state" = CLOSED ]; then
+                      openshell sandbox delete "$name" </dev/null && echo "#${n}: closed, sandbox ${name} deleted"
+                      continue
+                    fi
+                    # Every call of run-agent.sh keeps a file busy in its directory; one older than 4 hours is left from a killed pod.
+                    # No answer: the sandbox is stopped already or on its way up
+                    busy="$(openshell sandbox exec -n "$name" --no-login-shell --timeout 30 -- sh -c \
+                      'find /sandbox/tasks -mindepth 2 -maxdepth 2 -name busy -mmin -240 | wc -l' </dev/null 2>/dev/null)" || continue
+                    if [ "$busy" = 0 ]; then openshell sandbox stop "$name" </dev/null && echo "#${n}: idle, sandbox ${name} stopped"; fi
+                  done < <(grep -oE "\"($(AGENT=opencode epic_sandbox "$repo" '')|$(AGENT=claude-code epic_sandbox "$repo" ''))[0-9]+\"" <<<"$list" | tr -d '"' | sort -u)
+                }
+
+                sandboxes=true
+                source /config/openshell-lib.sh
+                # Without OpenShell the scan still does its main job
+                ( osh_setup /tmp/bin ) || { echo "OpenShell is not available, the shared sandboxes are not tidied up"; sandboxes=false; }
+                export PATH="/tmp/bin:$PATH"
+
                 for repo in $REPOS; do
                   export REPO_FULL_NAME="$repo"
                   base="$(gh repo view "$repo" --json defaultBranchRef --jq .defaultBranchRef.name)"
@@ -165,4 +202,5 @@ spec:
                     [ -n "$issue" ] || continue
                     scan_issue "$repo" "$base" "$issue" || echo "scan of #$(jq -r .number <<<"$issue") failed"
                   done < <(gh issue list --repo "$repo" --label requirements --state open --limit 50 --json number,title,body | jq -c '.[]')
+                  if [ "$sandboxes" = true ]; then tidy_sandboxes "$repo" || echo "tidying the sandboxes of $repo failed"; fi
                 done

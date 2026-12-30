@@ -99,7 +99,7 @@ drawings, not the official logos.
 ├── agents/                              the agent: images and shared configuration
 │   ├── Dockerfile.opencode              reference Dockerfile of the agent image (the pipelines pull it from Quay)
 │   ├── Dockerfile                       same tooling with Claude Code (optional, not used by the pipelines)
-│   ├── configmap-agent-config.yaml      OpenCode and Claude Code settings (model, permissions), run-agent.sh, OpenShell policies, the GitHub App token script and the requirements helpers
+│   ├── configmap-agent-config.yaml      OpenCode and Claude Code settings (model, permissions), run-agent.sh, openshell-lib.sh, OpenShell policies, the GitHub App token script and the requirements helpers
 │   └── skills/                          skills delivered as a ConfigMap (requirements-breakdown), built with `oc apply -k agents/skills`
 ├── tekton/                              pipelines and everything that triggers them
 │   ├── pipeline-*.yaml                  the three Tekton pipelines
@@ -691,7 +691,7 @@ data:
               "name": "Qwen3.8 Flash",
               "limit": {
                 "context": 131072,
-                "output": 8192
+                "output": 32000
               }
             }
           }
@@ -924,8 +924,8 @@ spec:
             script: |
               GH_TOKEN="$(bash /config/gh-app-token.sh)"; export GH_TOKEN
               git add -A && git commit -m "feat: implement issue #${ISSUE_NUMBER}" && git push origin "$BRANCH"
-              PR_URL="$(gh pr create --base "$BASE_BRANCH" --head "$BRANCH" $DRAFT_FLAG --body "Closes #${ISSUE_NUMBER}" ...)"
-              gh pr merge "$PR_URL" --auto --merge     # waits for the required review and checks (not for a draft)
+              PR_URL="$(gh pr create --base "$BASE_BRANCH" --head "$BRANCH" --body "Closes #${ISSUE_NUMBER}" ...)"
+              gh pr merge "$PR_URL" --auto --merge     # waits for the required review and checks (skipped when the build stayed red)
               gh issue comment "$ISSUE_NUMBER" --body-file /workspace/out/summary.md
 
   finally:
@@ -1298,12 +1298,14 @@ failing them. The waiting time counts against the timeout.
    build fails, the agent gets the end of the log and fixes the code, up to `max-fix-attempts`
    times and within 45 minutes. The step never fails: it leaves a note with the result. Files that the build
    creates or changes stay in the sandbox and are not committed. When the sandbox itself fails (twice), the note
-   says that the build was not verified and the result is treated like a red build.
+   says that the build was not verified; that is no verdict on the code, so the pull request gets auto-merge like any other and
+   the checks of the repository decide (`pr-conflict-agent` still does not push such a merge result).
 7. **`publish`** (its own task): mints a fresh token, commits and pushes. The issue pipelines also open a pull
    request and enable auto-merge; `pr-comment-agent` pushes to the existing PR branch. The agent's
    summary is then posted as a comment, preceded by the verification result. If the build stays
-   red, the pull request is opened as a **draft**, auto-merge is not enabled and the comment
-   contains the end of the build log.
+   red, the pull request is opened as usual, but auto-merge is not enabled and the comment
+   contains the end of the build log. Make your CI build a required status check (section 2.3): without it a pull request with a
+   red CI build can be merged after the review.
 8. **`report-failure`** (`finally`): only when the run failed or timed out. Comments on the issue
    or pull request with the name of the `PipelineRun` and how to read its logs, so a failure is
    not silent.
@@ -1338,7 +1340,8 @@ failing them. The waiting time counts against the timeout.
 ### 6.9 Requirements agent (issues with the `requirements` label)
 
 A requirements issue is turned into task issues by a scheduled scan, not by a webhook. The task issues then
-run through the normal `issue-agent` flow. Nothing is stored outside GitHub.
+run through the normal `issue-agent` flow. The state is stored in GitHub only; the agents of one requirements issue also
+share a sandbox with a volume (section 6.9.2), which can be lost without breaking anything.
 
 ```
 CronJob requirements-scan (every hour, no AI)
@@ -1398,11 +1401,15 @@ The `agent-retry` CronJob (every 10 minutes, no AI) retries failed `issue-agent`
 `pr-comment-agent` and `pr-conflict-agent` runs. The runs of one event form a chain: the original run (fixed name from the trigger) and its
 retries `<name>-r1` and `<name>-r2`, which carry the labels `agents/retry-of` and `agents/retry-attempt`.
 
-- Only the **last** run of a chain is retried, and only when it failed (reason `Failed`). Two failed runs in a chain
+- Only the **last** run of a chain is retried, and only when it failed (reason `Failed`, for timeouts see below). Two failed runs in a chain
   give one new retry, not two.
 - Nothing is started while a run of the chain is still running, so a retry in progress is never retried, and nothing
   once any run of the chain succeeded: the failed ones before it need no retry.
-- At most `MAX_RETRIES` (2) retries per event, so three runs in total. A cancelled or timed out run is not retried.
+- At most `MAX_RETRIES` (2) retries per event, so three runs in total. A cancelled run is not retried, and a timed out one
+  (reason `PipelineRunTimeout`) only when it is a task of a requirements issue: its agent goes on where it stopped (section 6.9.2).
+- A run whose agent **never started** does not count: the shared sandbox of its requirements issue was not ready within 10 minutes, for
+  example because no node had room. The step then ends with exit code 75, the issue gets one comment that the agent has not started
+  yet, and the run is repeated up to `MAX_NOT_STARTED` (12) times.
 - Failures older than `RETRY_WINDOW_HOURS` (6) are ignored, so a fresh install does not replay the history.
 - The retry is a copy of the `spec` of the failed run (same parameters, fresh workspaces) with a fixed name: an
   overlapping scan gets HTTP 409 instead of starting a second run. Retries go through the same `ResourceQuota` as any run.
@@ -1414,11 +1421,55 @@ oc apply -f tekton/serviceaccount-agent-retry.yaml -f tekton/role-agent-retry.ya
 oc apply -f tekton/cronjob-agent-retry.yaml
 ```
 
+### 6.9.2 One sandbox per requirements issue
+
+![One persistent sandbox and one volume per requirements issue](docs/images/epic-sandbox.svg)
+*Two requirements issues, each with its own pipelines, agents, sandbox and volume (the picture is animated). The steps show the life of the sandbox of Epic #100: start, work, cut off, continue, sleep, next task, Epic closed.*
+
+The agents of one requirements issue (an Epic) work in **one persistent sandbox**: the analysis, and up to `max-open` (3) task
+issues at the same time. The first run creates it, every later run finds it by its fixed name (`eo<hash of the repository>-<issue>`
+for OpenCode, `ec...` for Claude Code). It uses the persistent storage of Agent Sandbox: OpenShell gives every sandbox a volume at
+`/sandbox` that survives a stop, a restart and a new pod. Only `/sandbox` persists, not running processes and nothing outside of it.
+
+```
+/sandbox
+├── tasks/analysis, tasks/issue-<n>   one directory per task: clone, out/, HOME of the agent with its session
+├── epic/notes/<task>.md              short notes: every agent reads all of them first and writes its own
+├── .m2/repository                    Maven artifacts, shared; what a task installs itself stays in installed/<task>
+└── .npm                              npm cache, shared
+```
+
+- **Context.** Between tasks: the notes, on the shared volume. Inside one run the agent keeps its session: `agent` continues the
+  session of `plan`, and so do the fix attempts of `verify`.
+- **Interrupted runs are resumed.** When the implementation was cut off (timeout, killed pod, stopped sandbox, agent killed for memory),
+  the next run of the issue keeps the plan and continues the files and the session. The earlier changes are applied to a new clone, because
+  the base branch may have moved; collisions leave conflict markers that the agent is told to resolve. An interrupted plan or
+  analysis starts again. A run whose agent finished, and a run that got as far as a fix attempt after a red build, are **not** resumed: the next run
+  starts with a clean clone and a new session, so that it does not inherit a failed approach. To force a clean start after an
+  interruption: `openshell sandbox exec -n <name> -- rm -f /sandbox/tasks/issue-<n>/running`.
+- **Which issues.** `prepare` finds the Epic by the label `req-<n>` and the marker in the task issue (both must agree and the
+  requirements issue must be open) and writes `/workspace/epic` for `run-agent.sh`. All other issues, the pipelines for comments,
+  reviews and merge conflicts, and **every build of `verify`** keep a disposable sandbox.
+- **Lifecycle.** The hourly requirements scan stops the sandbox while no agent works in it (it then uses no CPU or memory, the volume
+  stays) and deletes it, with everything in it, once the requirements issue is closed. The next run starts a stopped sandbox again.
+  A run that starts in the very second the scan stops the sandbox fails and is retried by `agent-retry`.
+- **Policy.** OpenShell has one policy per sandbox, here `policy-default.yaml`: the model, Maven Central and npm. So the analysis can
+  reach more than before, and the `plan` agent less: it has no GitHub token, the pipeline step posts the plan. A changed policy,
+  image or size applies to new sandboxes only; `openshell sandbox delete <name>` replaces one (its notes are lost).
+- **Size.** 3 CPU and 10 GiB for all agents together, because the pod must fit on one node (`m5.xlarge` has 4 CPU and 16 GiB). With larger
+  nodes set `EPIC_SANDBOX_CPU` and `EPIC_SANDBOX_MEMORY` in the steps that run the agent (or the defaults in `run-agent.sh`). The
+  volume has the default size of the OpenShell chart (`server.workspaceDefaultStorageSize`), it cannot be changed later.
+  The clone of a task is deleted when its result has been copied out, that of an interrupted run stays for the next one.
+- **What this costs.** The agents of one Epic are **not isolated from each other**. They run as the same user, so one can read and change the
+  files of another, take its memory (a container that runs out of memory can be killed as a whole, with all three agents) or
+  occupy a port its tests need. A prompt injection in one task can reach the others through the files and the notes. The
+  sandbox still separates them from GitHub, the cluster and other Epics.
+
 ### 6.10 Agent in an OpenShell sandbox
 
 The `plan`, `agent` and `analyze` steps (and `verify`, for the build and for the fix attempts) do not
 run the agent or its code in their own container. `run-agent.sh` starts an [OpenShell](https://docs.nvidia.com/openshell)
-sandbox from `quay.io/pminkows/<agent>:latest` with the policy of the step, uploads the repository and the
+sandbox (tasks of a requirements issue: finds the shared one, section 6.9.2) from `quay.io/pminkows/<agent>:latest` with the policy of the step, uploads the repository and the
 other inputs, runs the agent there, downloads the files, the commits (`default` profile only) and `out/` back and deletes the sandbox. The
 step container only holds the OpenShell CLI. The sandbox pod is created by the OpenShell gateway through the
 Agent Sandbox operator, runs as a non-root UID from the namespace range, with every capability dropped and the
@@ -1570,9 +1621,10 @@ usually means a wrong secret.
 | Pods stay `Pending` in `ai` | GPU capacity, taints and tolerations, and that the NVIDIA GPU Operator is healthy. |
 | `publish` fails on push | App permissions (Contents write), branch protection rules, and that the branch does not already exist. |
 | Auto-merge could not be enabled | Repository setting *Allow auto-merge* and branch protection on the base branch. |
-| The pull request is a draft | `verify` could not make the build pass. The comment shows the end of the build log. Fix it by hand or comment on the pull request. |
+| Auto-merge is off and the comment says the build verification failed | `verify` could not make the build pass. The comment shows the end of the build log. Fix it by hand or comment on the pull request. |
 | `verify` runs the wrong build | Set the `verify-command` parameter of the pipeline (for example `./gradlew build`, which also needs its hosts in `policy-verify.yaml`), or `skip`. |
 | The comment says the build was not verified | The sandbox of the build failed twice: the log of the `verify` step has the reason; check the gateway (`oc -n openshell get pods`). |
+| The plan or agent step ends with `Sandbox eo... is not ready` and `The agent did not start` | The shared sandbox of a requirements issue did not start within 10 minutes: `openshell sandbox get <name>` and the events of its pod in `openshell`; often no node has 3 CPU and 10 GiB free (section 6.9.2). Such runs are repeated without using up a retry (section 6.9.1). |
 | `TaskRunValidationFailed: more than one PersistentVolumeClaim is bound` | Turn the affinity assistant off: `coschedule: disabled` in the `TektonConfig` (section 1.2). |
 | `prepare` fails with `/workspace/repo/.git: Permission denied` | A step still has `workingDir: /workspace/repo`; use `/workspace` and `cd /workspace/repo` in the script (section 6.3). |
 | The EventListener pod crash-loops with `cannot list resource "clusterinterceptors"` | Apply `tekton/clusterrolebinding-issue-agent-listener.yaml` (section 6.2). |

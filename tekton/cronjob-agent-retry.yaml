@@ -1,9 +1,12 @@
 # Every 10 minutes: starts a retry of a failed issue-agent, issue-comment-agent, pr-comment-agent or pr-conflict-agent run. No AI here, only the decision.
 # The runs of one event form a chain: the original run (fixed name from the trigger) and its retries <name>-r1, <name>-r2
 # (label agents/retry-of). Only the last run of a chain is retried, never while one of the chain is still running, never
-# once one of the chain succeeded, and at most MAX_RETRIES times. Cancelled and timed out runs are not retried, nor are
+# once one of the chain succeeded, and at most MAX_RETRIES times. Cancelled runs are not retried, timed out ones
+# only when they are tasks of a requirements issue, whose agent resumes its work (README section 6.9.2). Not retried either are
 # failures older than RETRY_WINDOW_HOURS (so a new install does not replay the history). The retry name is fixed, so an
 # overlapping scan gets HTTP 409 instead of starting a second run.
+# A run whose agent never started (exit code 75: no sandbox, for example because no node had room) does not count towards
+# MAX_RETRIES; at most MAX_NOT_STARTED such runs of a chain are repeated.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -28,6 +31,8 @@ spec:
               env:
                 - name: MAX_RETRIES
                   value: "2"
+                - name: MAX_NOT_STARTED
+                  value: "12"
                 - name: RETRY_WINDOW_HOURS
                   value: "6"
                 - name: HOME
@@ -40,19 +45,30 @@ spec:
 
                 # The agent image has no kubectl or oc: call the API with the service account token
                 sa=/var/run/secrets/kubernetes.io/serviceaccount
-                api=https://kubernetes.default.svc/apis/tekton.dev/v1/namespaces/agents/pipelineruns
+                tekton=https://kubernetes.default.svc/apis/tekton.dev/v1/namespaces/agents
+                api="$tekton/pipelineruns"
                 call() { curl -s --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" "$@"; }
 
                 call --get --data-urlencode 'labelSelector=tekton.dev/pipeline in (issue-agent,issue-comment-agent,pr-comment-agent,pr-conflict-agent)' \
                   "$api" > /tmp/runs.json
                 jq -e '.items' /tmp/runs.json > /dev/null || { echo "could not list the PipelineRuns: $(cat /tmp/runs.json)" >&2; exit 1; }
 
+                # The runs whose agent never started. Without this list every run counts
+                call --get --data-urlencode 'labelSelector=tekton.dev/pipeline=issue-agent' "$tekton/taskruns" > /tmp/taskruns.json || true
+                jq -c '[.items[] | select(any(.status.steps[]?; .terminated.exitCode == 75)) | .metadata.labels["tekton.dev/pipelineRun"]] | unique' \
+                  /tmp/taskruns.json > /tmp/not-started.json 2>/dev/null \
+                  || { echo "could not list the TaskRuns, every run counts as an attempt" >&2; echo '[]' > /tmp/not-started.json; }
+
                 cat > /tmp/decide.jq <<'JQ'
                 # Input: PipelineRunList. Output: one PipelineRun per line to create (the retry of the last failed run of a chain).
+                # A task of a requirements issue: its agent goes on where the timeout stopped it (run-agent.sh)
+                def resumable: .spec.pipelineRef.name == "issue-agent"
+                  and any(.spec.params[]?; .name == "issue-body" and (.value | tostring | test("<!-- requirements:[0-9]+:[a-z0-9-]+ -->")));
                 def state: (.status.conditions // [] | map(select(.type == "Succeeded")) | first) as $c
                   | if $c == null or $c.status == "Unknown" then "running"
                     elif $c.status == "True" then "succeeded"
                     elif $c.reason == "Failed" then "failed"
+                    elif $c.reason == "PipelineRunTimeout" and resumable then "failed"
                     else "other" end;
                 [.items[]
                   | select(.spec.pipelineRef.name | IN("issue-agent", "issue-comment-agent", "pr-comment-agent", "pr-conflict-agent"))
@@ -60,8 +76,9 @@ spec:
                      attempt: ((.metadata.labels["agents/retry-attempt"] // "0") | tonumber)}]
                 | group_by(.root)[]
                 | select(all(.[]; .state != "succeeded" and .state != "running"))
+                | (map(select(.run.metadata.name | IN($notStarted[0][]))) | length) as $idle   # no agent ran in these
                 | max_by(.attempt) as $last
-                | select($last.state == "failed" and $last.attempt < $max
+                | select($last.state == "failed" and $last.attempt - $idle < $max and $idle <= $maxIdle
                     and ($now - ($last.run.status.completionTime // "1970-01-01T00:00:00Z" | fromdate)) < $window)
                 | ($last.attempt + 1) as $n
                 | {apiVersion: "tekton.dev/v1", kind: "PipelineRun",
@@ -70,6 +87,7 @@ spec:
                    spec: ($last.run.spec | del(.status))}
                 JQ
                 jq -c --argjson now "$(date +%s)" --argjson window "$((RETRY_WINDOW_HOURS * 3600))" --argjson max "$MAX_RETRIES" \
+                  --argjson maxIdle "$MAX_NOT_STARTED" --slurpfile notStarted /tmp/not-started.json \
                   -f /tmp/decide.jq /tmp/runs.json > /tmp/retries.jsonl
                 [ -s /tmp/retries.jsonl ] || { echo "nothing to retry"; exit 0; }
 
