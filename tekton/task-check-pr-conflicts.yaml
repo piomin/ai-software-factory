@@ -8,7 +8,8 @@ spec:
     Checks whether a pull request, or every open pull request of a base branch, has merge conflicts and starts a
     pr-conflict-agent PipelineRun for each one that has. No AI here, only the decision. The PipelineRun name is built from
     the PR number and the heads of the base and PR branches, so the same state never starts a second run. While
-    a run for the pull request is at work, no other one is started. Needs a service account that may create and list
+    a run for the pull request is at work, no other one is started, and after a merge none for a pull request with the label
+    conflict-unresolved. Needs a service account that may create and list
     PipelineRuns (pr-conflict-scheduler).
   params:
     - name: repo-full-name
@@ -122,8 +123,16 @@ spec:
           if [ "$(jq -r --arg bot "$BOT_LOGIN" '.user.login == $bot or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))' <<<"$pr")" != true ]; then
             echo "#${n}: author is not trusted, skipping"; return 0
           fi
-          if [ "$(jq -r .mergeable <<<"$pr")" = true ]; then echo "#${n}: no conflicts"; return 0; fi
+          local tried
+          tried="$(jq -r 'any(.labels[]?; .name == "conflict-unresolved")' <<<"$pr")"   # set by pr-conflict-agent
+          if [ "$(jq -r .mergeable <<<"$pr")" = true ]; then
+            echo "#${n}: no conflicts"
+            [ "$tried" = false ] || gh api -X DELETE "repos/${REPO_FULL_NAME}/issues/${n}/labels/conflict-unresolved" >/dev/null 2>&1 || true
+            return 0
+          fi
           echo "#${n}: has merge conflicts"
+          # The agent had its try and only the base branch moved on. A push to the pull request itself (PR_NUMBER is set) is a new state
+          if [ "$tried" = true ] && [ -z "$PR_NUMBER" ]; then echo "#${n}: has the label conflict-unresolved, skipping"; return 0; fi
           # One run at a time for a pull request. Its push is a synchronize event, which starts this check again: when the base
           # branch moved on and there is a new conflict, the next run starts then
           local base_ref base_sha running

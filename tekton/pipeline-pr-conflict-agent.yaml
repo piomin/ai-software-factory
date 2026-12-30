@@ -137,6 +137,13 @@ spec:
                 exit 0
               fi
 
+              # Set before the work and removed after a push: whatever ends this run without one (unresolved files, red build, timeout),
+              # check-pr-conflicts does not start the agent again after every merge into the base branch
+              gh label create conflict-unresolved --repo "$REPO_FULL_NAME" --color d93f0b \
+                --description "The agent had its try at the merge conflicts. Remove it to allow another one" >/dev/null 2>&1 || true
+              gh api -X POST "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/labels" -f 'labels[]=conflict-unresolved' >/dev/null \
+                || echo "Could not set the label conflict-unresolved"
+
               echo "=== Cloning repository, branch ${BRANCH} ==="
               git clone --branch "$BRANCH" -- "$REPO_URL" /workspace/repo
               cd /workspace/repo
@@ -358,6 +365,7 @@ spec:
                   printf ':warning: **The merge conflicts with `%s` were not resolved automatically.** Nothing was pushed, the branch is unchanged.\n\n' "$BASE"
                   if [ -n "$UNRESOLVED" ]; then printf 'Files the agent could not resolve with confidence:\n\n%s\n' "$UNRESOLVED"; fi
                   if [ -f /workspace/out/verify-failed ]; then printf 'The build failed on the merge result, so it was not pushed.\n\n'; fi
+                  printf 'The label `conflict-unresolved` keeps the agent from trying again after every merge into `%s`. A push to this pull request starts a new try, removing the label allows one after the next merge.\n\n' "$BASE"
                   cat /workspace/out/details.md
                 } > /workspace/out/reply.md
                 gh pr comment "$PR_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/reply.md
@@ -374,6 +382,7 @@ spec:
                 exit 0
               fi
               git push origin "$BRANCH"
+              gh api -X DELETE "repos/${REPO_FULL_NAME}/issues/${PR_NUMBER}/labels/conflict-unresolved" >/dev/null 2>&1 || true
 
               echo "=== Replying on the pull request ==="
               {
@@ -404,7 +413,7 @@ spec:
         - name: what
           value: "The merge conflicts were not resolved."
         - name: retry-hint
-          value: "A new push to this pull request or a merge into its base branch starts another attempt."
+          value: "A new push to this pull request starts another attempt. A merge into its base branch does so only when the label `conflict-unresolved` was removed."
         - name: pipelinerun
           value: $(context.pipelineRun.name)
         - name: namespace
