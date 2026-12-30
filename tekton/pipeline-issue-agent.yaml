@@ -193,6 +193,8 @@ spec:
                     key: private-key.pem
               - name: REPO_URL
                 value: $(params.repo-url)
+              - name: REPO_FULL_NAME
+                value: $(params.repo-full-name)
               - name: ISSUE_NUMBER
                 value: $(params.issue)
               - name: ISSUE_TITLE
@@ -219,6 +221,12 @@ spec:
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
               gh auth setup-git
+
+              # A task of an open requirements issue runs in the shared sandbox of that issue (run-agent.sh reads this file)
+              source /config/requirements-lib.sh
+              EPIC="$(req_epic "$ISSUE_NUMBER")"
+              if [[ "$EPIC" =~ ^[0-9]+$ ]]; then echo "$EPIC issue-$ISSUE_NUMBER $REPO_FULL_NAME" > /workspace/epic; fi
+
               # Short-lived token (1h) handed to the plan step; the GitHub App key stays in this step
               ( umask 077; printf '%s' "$GH_TOKEN" > /workspace/gh-token )
 
@@ -272,17 +280,24 @@ spec:
               export GH_TOKEN
               rm -f /workspace/gh-token
 
+              # In the shared sandbox of a requirements issue the agent has no GitHub access: this step posts the plan
+              POST="2. Post it as a comment on the issue with: gh issue comment ${ISSUE_NUMBER} --repo ${REPO_FULL_NAME} --body-file /workspace/out/plan.md
+              This is the only gh command you may run."
+              if [ -f /workspace/epic ]; then POST="2. The pipeline posts it on the issue. Do not run gh."; fi
+
               PLAN_PROMPT="Analyze this repository and write an implementation plan for the GitHub issue below. Do not implement anything yet.
 
               1. Write the plan to /workspace/out/plan.md. The first line is '### Implementation plan', followed by a GitHub markdown checklist: one '- [ ] ' line per concrete step, in the order you will carry the steps out (code changes, tests, build verification), 3 to 10 lines, no other text.
-              2. Post it as a comment on the issue with: gh issue comment ${ISSUE_NUMBER} --repo ${REPO_FULL_NAME} --body-file /workspace/out/plan.md
-              This is the only gh command you may run. Do not modify any file in the repository and do not write .agent-summary.md.
+              ${POST} Do not modify any file in the repository and do not write .agent-summary.md.
 
               $(cat /workspace/issue.txt)"
 
               echo "=== Planning ==="
               timeout 15m bash /config/run-agent.sh plan "$PLAN_PROMPT" 2>&1 | tee /workspace/plan.log \
                 || echo "agent exited with $? (timeout or error); continuing without a plan"
+              if [ -f /workspace/epic ] && [ -s /workspace/out/plan.md ]; then
+                gh issue comment "$ISSUE_NUMBER" --repo "$REPO_FULL_NAME" --body-file /workspace/out/plan.md || echo "Could not post the plan"
+              fi
 
               # Planning must not leave changes behind
               git reset -q --hard

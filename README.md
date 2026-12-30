@@ -99,7 +99,7 @@ drawings, not the official logos.
 ├── agents/                              the agent: images and shared configuration
 │   ├── Dockerfile.opencode              reference Dockerfile of the agent image (the pipelines pull it from Quay)
 │   ├── Dockerfile                       same tooling with Claude Code (optional, not used by the pipelines)
-│   ├── configmap-agent-config.yaml      OpenCode and Claude Code settings (model, permissions), run-agent.sh, OpenShell policies, the GitHub App token script and the requirements helpers
+│   ├── configmap-agent-config.yaml      OpenCode and Claude Code settings (model, permissions), run-agent.sh, openshell-lib.sh, OpenShell policies, the GitHub App token script and the requirements helpers
 │   └── skills/                          skills delivered as a ConfigMap (requirements-breakdown), built with `oc apply -k agents/skills`
 ├── tekton/                              pipelines and everything that triggers them
 │   ├── pipeline-*.yaml                  the three Tekton pipelines
@@ -1338,7 +1338,8 @@ failing them. The waiting time counts against the timeout.
 ### 6.9 Requirements agent (issues with the `requirements` label)
 
 A requirements issue is turned into task issues by a scheduled scan, not by a webhook. The task issues then
-run through the normal `issue-agent` flow. Nothing is stored outside GitHub.
+run through the normal `issue-agent` flow. The state is stored in GitHub only; the agents of one requirements issue also
+share a sandbox with a volume (section 6.9.2), which can be lost without breaking anything.
 
 ```
 CronJob requirements-scan (every hour, no AI)
@@ -1414,11 +1415,46 @@ oc apply -f tekton/serviceaccount-agent-retry.yaml -f tekton/role-agent-retry.ya
 oc apply -f tekton/cronjob-agent-retry.yaml
 ```
 
+### 6.9.2 One sandbox per requirements issue
+
+The agents of one requirements issue (an Epic) work in **one persistent sandbox**: the analysis, and up to `max-open` (3) task
+issues at the same time. The first run creates it, every later run finds it by its fixed name (`eo<hash of the repository>-<issue>`
+for OpenCode, `ec...` for Claude Code). It uses the persistent storage of Agent Sandbox: OpenShell gives every sandbox a volume at
+`/sandbox` that survives a stop, a restart and a new pod. Only `/sandbox` persists, not running processes and nothing outside of it.
+
+```
+/sandbox
+├── tasks/analysis, tasks/issue-<n>   one directory per task: clone, out/, HOME of the agent with its session
+├── epic/notes/<task>.md              short notes: every agent reads all of them first and writes its own
+├── .m2/repository                    Maven artifacts, shared; what a task installs itself stays in installed/<task>
+└── .npm                              npm cache, shared
+```
+
+- **Context.** Between tasks: the notes, on the shared volume. Inside one run the agent keeps its session: `agent` continues the
+  session of `plan`, and so do the fix attempts of `verify`. A new run of the same issue starts a new session.
+- **Which issues.** `prepare` finds the Epic by the label `req-<n>` and the marker in the task issue (both must agree and the
+  requirements issue must be open) and writes `/workspace/epic` for `run-agent.sh`. All other issues, the pipelines for comments,
+  reviews and merge conflicts, and **every build of `verify`** keep a disposable sandbox.
+- **Lifecycle.** The hourly requirements scan stops the sandbox while no agent works in it (it then uses no CPU or memory, the volume
+  stays) and deletes it, with everything in it, once the requirements issue is closed. The next run starts a stopped sandbox again.
+  A run that starts in the very second the scan stops the sandbox fails and is retried by `agent-retry`.
+- **Policy.** OpenShell has one policy per sandbox, here `policy-default.yaml`: the model, Maven Central and npm. So the analysis can
+  reach more than before, and the `plan` agent less: it has no GitHub token, the pipeline step posts the plan. A changed policy,
+  image or size applies to new sandboxes only; `openshell sandbox delete <name>` replaces one (its notes are lost).
+- **Size.** 3 CPU and 10 GiB for all agents together, because the pod must fit on one node (`m5.xlarge` has 4 CPU and 16 GiB). With larger
+  nodes set `EPIC_SANDBOX_CPU` and `EPIC_SANDBOX_MEMORY` in the steps that run the agent (or the defaults in `run-agent.sh`). The
+  volume has the default size of the OpenShell chart (`server.workspaceDefaultStorageSize`), it cannot be changed later.
+  The clone of a task is deleted when its result has been copied out.
+- **What this costs.** The agents of one Epic are **not isolated from each other**. They run as the same user, so one can read and change the
+  files of another, take its memory (a container that runs out of memory can be killed as a whole, with all three agents) or
+  occupy a port its tests need. A prompt injection in one task can reach the others through the files and the notes. The
+  sandbox still separates them from GitHub, the cluster and other Epics.
+
 ### 6.10 Agent in an OpenShell sandbox
 
 The `plan`, `agent` and `analyze` steps (and `verify`, for the build and for the fix attempts) do not
 run the agent or its code in their own container. `run-agent.sh` starts an [OpenShell](https://docs.nvidia.com/openshell)
-sandbox from `quay.io/pminkows/<agent>:latest` with the policy of the step, uploads the repository and the
+sandbox (tasks of a requirements issue: finds the shared one, section 6.9.2) from `quay.io/pminkows/<agent>:latest` with the policy of the step, uploads the repository and the
 other inputs, runs the agent there, downloads the files, the commits (`default` profile only) and `out/` back and deletes the sandbox. The
 step container only holds the OpenShell CLI. The sandbox pod is created by the OpenShell gateway through the
 Agent Sandbox operator, runs as a non-root UID from the namespace range, with every capability dropped and the
@@ -1573,6 +1609,7 @@ usually means a wrong secret.
 | The pull request is a draft | `verify` could not make the build pass. The comment shows the end of the build log. Fix it by hand or comment on the pull request. |
 | `verify` runs the wrong build | Set the `verify-command` parameter of the pipeline (for example `./gradlew build`, which also needs its hosts in `policy-verify.yaml`), or `skip`. |
 | The comment says the build was not verified | The sandbox of the build failed twice: the log of the `verify` step has the reason; check the gateway (`oc -n openshell get pods`). |
+| The agent step ends with `Sandbox eo... is not ready` | The shared sandbox of a requirements issue did not start within 10 minutes: `openshell sandbox get <name>` and the events of its pod in `openshell`; often no node has 3 CPU and 10 GiB free (section 6.9.2). |
 | `TaskRunValidationFailed: more than one PersistentVolumeClaim is bound` | Turn the affinity assistant off: `coschedule: disabled` in the `TektonConfig` (section 1.2). |
 | `prepare` fails with `/workspace/repo/.git: Permission denied` | A step still has `workingDir: /workspace/repo`; use `/workspace` and `cd /workspace/repo` in the script (section 6.3). |
 | The EventListener pod crash-loops with `cannot list resource "clusterinterceptors"` | Apply `tekton/clusterrolebinding-issue-agent-listener.yaml` (section 6.2). |

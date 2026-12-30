@@ -22,7 +22,7 @@ beats a perfect plan that was never written.
    caches, `~/.m2`, `node_modules`, `target`, or at files unrelated to the requirements.
 4. Update `/workspace/out/issues.json` after what you found: drop or shrink tasks for things that already exist, add the
    missing details (class and module names, contracts). Rewrite the whole file each time.
-5. Stop. Do not change repository files. Do not write anything else.
+5. Write the notes file the prompt asks for. Stop. Do not change repository files. Do not write anything else.
 
 ## What a good task looks like
 
