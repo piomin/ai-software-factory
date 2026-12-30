@@ -519,9 +519,10 @@ spec:
               GH_TOKEN="$(bash /config/gh-app-token.sh)"
               export GH_TOKEN
 
-              # A build that stays red after the fix attempts opens a draft pull request
-              DRAFT_FLAG=""
-              if [ -f /workspace/out/verify-failed ]; then DRAFT_FLAG="--draft"; fi
+              # Only a build that ran and stayed red keeps auto-merge off. A build that could not run says nothing about the code:
+              # the checks of the repository decide then
+              BUILD_RED=false
+              if [ -f /workspace/out/verify-failed ] && [ ! -f /workspace/out/verify-not-run ]; then BUILD_RED=true; fi
               # Result of the verify step goes in front of the reply
               if [ -s /workspace/out/verify-note.md ]; then
                 { cat /workspace/out/verify-note.md; echo; cat /workspace/out/summary.md 2>/dev/null || true; } > /workspace/out/summary.full.md
@@ -537,14 +538,13 @@ spec:
                   --repo "$REPO_FULL_NAME" \
                   --base "$BASE_BRANCH" \
                   --head "$BRANCH" \
-                  $DRAFT_FLAG \
                   --title "AI: address comment on issue #${ISSUE_NUMBER}" \
                   --body "Closes #${ISSUE_NUMBER}")"
                 echo "Created PR: $PR_URL"
 
                 # Merge automatically once branch protection is satisfied (required review and checks); never fails the pipeline
-                if [ -n "$DRAFT_FLAG" ]; then
-                  echo "draft pull request (build verification failed); auto-merge not enabled"
+                if [ "$BUILD_RED" = true ]; then
+                  echo "build verification failed; auto-merge not enabled"
                 elif gh pr merge "$PR_URL" --auto --merge; then
                   echo "auto-merge enabled (merges once the required review and checks pass)"
                 else

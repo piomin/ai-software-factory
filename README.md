@@ -924,8 +924,8 @@ spec:
             script: |
               GH_TOKEN="$(bash /config/gh-app-token.sh)"; export GH_TOKEN
               git add -A && git commit -m "feat: implement issue #${ISSUE_NUMBER}" && git push origin "$BRANCH"
-              PR_URL="$(gh pr create --base "$BASE_BRANCH" --head "$BRANCH" $DRAFT_FLAG --body "Closes #${ISSUE_NUMBER}" ...)"
-              gh pr merge "$PR_URL" --auto --merge     # waits for the required review and checks (not for a draft)
+              PR_URL="$(gh pr create --base "$BASE_BRANCH" --head "$BRANCH" --body "Closes #${ISSUE_NUMBER}" ...)"
+              gh pr merge "$PR_URL" --auto --merge     # waits for the required review and checks (skipped when the build stayed red)
               gh issue comment "$ISSUE_NUMBER" --body-file /workspace/out/summary.md
 
   finally:
@@ -1298,12 +1298,14 @@ failing them. The waiting time counts against the timeout.
    build fails, the agent gets the end of the log and fixes the code, up to `max-fix-attempts`
    times and within 45 minutes. The step never fails: it leaves a note with the result. Files that the build
    creates or changes stay in the sandbox and are not committed. When the sandbox itself fails (twice), the note
-   says that the build was not verified and the result is treated like a red build.
+   says that the build was not verified; that is no verdict on the code, so the pull request gets auto-merge like any other and
+   the checks of the repository decide (`pr-conflict-agent` still does not push such a merge result).
 7. **`publish`** (its own task): mints a fresh token, commits and pushes. The issue pipelines also open a pull
    request and enable auto-merge; `pr-comment-agent` pushes to the existing PR branch. The agent's
    summary is then posted as a comment, preceded by the verification result. If the build stays
-   red, the pull request is opened as a **draft**, auto-merge is not enabled and the comment
-   contains the end of the build log.
+   red, the pull request is opened as usual, but auto-merge is not enabled and the comment
+   contains the end of the build log. Make your CI build a required status check (section 2.3): without it a pull request with a
+   red CI build can be merged after the review.
 8. **`report-failure`** (`finally`): only when the run failed or timed out. Comments on the issue
    or pull request with the name of the `PipelineRun` and how to read its logs, so a failure is
    not silent.
@@ -1613,7 +1615,7 @@ usually means a wrong secret.
 | Pods stay `Pending` in `ai` | GPU capacity, taints and tolerations, and that the NVIDIA GPU Operator is healthy. |
 | `publish` fails on push | App permissions (Contents write), branch protection rules, and that the branch does not already exist. |
 | Auto-merge could not be enabled | Repository setting *Allow auto-merge* and branch protection on the base branch. |
-| The pull request is a draft | `verify` could not make the build pass. The comment shows the end of the build log. Fix it by hand or comment on the pull request. |
+| Auto-merge is off and the comment says the build verification failed | `verify` could not make the build pass. The comment shows the end of the build log. Fix it by hand or comment on the pull request. |
 | `verify` runs the wrong build | Set the `verify-command` parameter of the pipeline (for example `./gradlew build`, which also needs its hosts in `policy-verify.yaml`), or `skip`. |
 | The comment says the build was not verified | The sandbox of the build failed twice: the log of the `verify` step has the reason; check the gateway (`oc -n openshell get pods`). |
 | The agent step ends with `Sandbox eo... is not ready` | The shared sandbox of a requirements issue did not start within 10 minutes: `openshell sandbox get <name>` and the events of its pod in `openshell`; often no node has 3 CPU and 10 GiB free (section 6.9.2). |
