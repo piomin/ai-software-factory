@@ -1420,6 +1420,9 @@ oc apply -f tekton/cronjob-agent-retry.yaml
 
 ### 6.9.2 One sandbox per requirements issue
 
+![One persistent sandbox and one volume per requirements issue](docs/images/epic-sandbox.svg)
+*The life of the sandbox in seven steps (the picture is animated): analysis, three tasks at once, an interrupted and a resumed run, idle, the next task, Epic closed.*
+
 The agents of one requirements issue (an Epic) work in **one persistent sandbox**: the analysis, and up to `max-open` (3) task
 issues at the same time. The first run creates it, every later run finds it by its fixed name (`eo<hash of the repository>-<issue>`
 for OpenCode, `ec...` for Claude Code). It uses the persistent storage of Agent Sandbox: OpenShell gives every sandbox a volume at
