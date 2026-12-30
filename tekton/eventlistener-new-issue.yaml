@@ -163,7 +163,7 @@ spec:
             - name: overlays
               value:
                 - key: short_sha
-                  expression: truncate(body.pull_request.head.sha, 7)
+                  expression: body.pull_request.head.sha.truncate(7)
           ref:
             kind: ClusterInterceptor
             name: cel
