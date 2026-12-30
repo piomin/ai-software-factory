@@ -1541,7 +1541,13 @@ factory looks for it on the events that can cause one. There is no polling.
    `pr-conflict-<pr>-<base sha7>-<head sha7>`, so the same state never starts a second run (HTTP 409 is "already started");
 4. starts nothing while a run for the same head commit of the pull request is still at work, so several merges in a row do not put one agent
    per merge on the same conflict. When that run pushes, the `synchronize` event starts the check again, and a conflict with
-   a newer base branch gets its own run then.
+   a newer base branch gets its own run then;
+5. after a merge into the base branch, skips pull requests with the label `conflict-unresolved`: the agent had its try and nothing changed in
+   the pull request itself.
+
+`pr-conflict-agent` sets the label `conflict-unresolved` when it starts to work and removes it after a push. So it stays when files were left
+unresolved, the build was red or the run timed out (the retries of `agent-retry` do not look at it). A push to the pull request starts a new try in spite of the
+label, removing the label by hand allows one after the next merge, and the check removes it when the conflict is gone.
 
 The scan creates PipelineRuns through the Kubernetes API, so the template runs it with the service account
 `pr-conflict-scheduler` (Role: `create`, `get` and `list` on `pipelineruns`).
