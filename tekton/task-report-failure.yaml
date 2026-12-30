@@ -82,19 +82,6 @@ spec:
         printf ':x: **The agent run failed.** %s\n\nPipeline run `%s` in namespace `%s`. Logs: `tkn pipelinerun logs %s -n %s`\n\nUsual causes: the model endpoint was not available, the run hit its timeout, or the agent produced no changes. %s\n' \
           "$WHAT" "$PIPELINERUN" "$PIPELINERUN_NAMESPACE" "$PIPELINERUN" "$PIPELINERUN_NAMESPACE" "$RETRY_HINT" > /tmp/failure.md
 
-        # A pr-conflict-agent run (pr-conflict-<pr>-<base sha7>-<head sha7>) whose pull request was merged, closed or has moved on:
-        # it was cancelled for a newer run or is not needed anymore, so its failure tells the reader nothing
-        if [[ "$PIPELINERUN" =~ ^pr-conflict-[0-9]+-([0-9a-f]{7})-([0-9a-f]{7})(-r[0-9]+)?$ ]]; then
-          run_base="${BASH_REMATCH[1]}"; run_head="${BASH_REMATCH[2]}"
-          if pr="$(gh api "repos/$REPO_FULL_NAME/pulls/$NUMBER")" \
-              && base="$(gh api "repos/$REPO_FULL_NAME/branches/$(jq -r .base.ref <<<"$pr")" --jq .commit.sha)"; then
-            head="$(jq -r .head.sha <<<"$pr")"
-            if [ "$(jq -r .state <<<"$pr")" != open ] || [ "${base:0:7}" != "$run_base" ] || [ "${head:0:7}" != "$run_head" ]; then
-              echo "The run is outdated, no comment posted"; exit 0
-            fi
-          fi
-        fi
-
         # No agent ran (exit code 75, see run-agent.sh): say that instead. The file is in the workspace of the run, because the pods
         # of the agent pipelines have no Kubernetes token to look at the TaskRuns
         if [ "$(workspaces.work.bound)" = true ] && [ -f "$(workspaces.work.path)/not-started" ]; then

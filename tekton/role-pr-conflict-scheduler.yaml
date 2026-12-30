@@ -12,4 +12,3 @@ rules:
       - create
       - get
       - list
-      - patch

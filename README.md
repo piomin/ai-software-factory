@@ -1539,13 +1539,14 @@ factory looks for it on the events that can cause one. There is no polling.
 2. skips pull requests that are closed, come from a fork or have an untrusted author;
 3. starts a `pr-conflict-agent` PipelineRun for every pull request with `mergeable == false`. Its name is
    `pr-conflict-<pr>-<base sha7>-<head sha7>`, so the same state never starts a second run (HTTP 409 is "already started");
-4. cancels the runs that this makes pointless: those for an older state of the same pull request (several merges in a row would
-   otherwise leave one agent per merge at work on the same conflict) and those of a pull request that was merged or closed.
+4. starts nothing while a run for the same head commit of the pull request is still at work, so several merges in a row do not put one agent
+   per merge on the same conflict. When that run pushes, the `synchronize` event starts the check again, and a conflict with
+   a newer base branch gets its own run then.
 
 The scan creates PipelineRuns through the Kubernetes API, so the template runs it with the service account
-`pr-conflict-scheduler` (Role: `create`, `get`, `list` and `patch` on `pipelineruns`).
+`pr-conflict-scheduler` (Role: `create`, `get` and `list` on `pipelineruns`).
 
-`pr-conflict-agent` (`prepare`, `agent`, `verify`, `publish`, `finally: delete-sandboxes, report-failure`) resolves one pull request:
+`pr-conflict-agent` (`prepare`, `agent`, `verify`, `publish`, `finally: report-failure`) resolves one pull request:
 
 - `prepare` asks the pull request again (open, not a fork, still in conflict), clones the head branch and runs
   `git merge --no-commit --no-ff origin/<base>`. The conflicted files are listed in `/workspace/out/conflicted-files.txt`.
@@ -1557,9 +1558,6 @@ The scan creates PipelineRuns through the Kubernetes API, so the template runs i
   force-push), pushes the branch and posts the table on the pull request. Otherwise it runs `git merge --abort`, pushes
   nothing and comments with the unresolved files or the build result. A pull request that was merged, closed or pushed to in the
   meantime is left alone.
-- `delete-sandboxes` runs when the run failed, timed out or was cancelled: a killed step cannot delete its sandbox, and the agent
-  in it would go on working. Cancel a run by hand with `tkn pipelinerun cancel <name> -n agents --grace CancelledRunFinally`, a plain
-  cancel skips this task. An outdated run posts no failure comment.
 
 A push by the agent starts a `synchronize` event and so one more check, which finds no conflict and stops. A failed run is
 reported by `report-failure` and retried by `agent-retry` (section 6.9.1). A merge made outside a pull request (a direct push
